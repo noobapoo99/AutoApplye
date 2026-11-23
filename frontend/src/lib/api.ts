@@ -21,11 +21,17 @@ export const api = axios.create({
 });
 
 type ReviewDecision = "proceed" | "skip";
-type StrategyName =
+export type StrategyName =
   | "keyword_injection"
   | "summary_rewrite"
   | "skills_reorder"
   | (string & {});
+
+export interface StrategyOption {
+  name: StrategyName;
+  label: string;
+  description: string;
+}
 
 export async function getApplications(): Promise<Application[]> {
   const { data } = await api.get<Application[]>("/api/applications");
@@ -73,7 +79,6 @@ export async function submitReviewDecision(
 export async function triggerJobSearch(
   query: string,
   max_jobs = 10,
-  strategy: StrategyName = "keyword_injection",
 ): Promise<{ pipeline_id: string }> {
   const { data } = await api.post<{
     pipeline_id: string;
@@ -82,7 +87,6 @@ export async function triggerJobSearch(
   }>("/api/jobs/search", {
     query,
     max_jobs,
-    strategy,
   });
 
   return { pipeline_id: data.pipeline_id };
@@ -185,11 +189,21 @@ export async function getSystemHealth(): Promise<SystemHealth> {
 // Search results: pick which listings go through the pipeline
 // ---------------------------------------------------------------------------
 
+export async function getStrategies(): Promise<{ default: StrategyName; strategies: StrategyOption[] }> {
+  const { data } = await api.get("/api/jobs/strategies");
+  return data;
+}
+
 export async function startResults(
   runId: string,
   resultIds: string[],
-): Promise<{ started: number; skipped: number; results: SearchResult[] }> {
-  const { data } = await api.post("/api/jobs/results/start", { run_id: runId, result_ids: resultIds });
+  strategy: StrategyName,
+): Promise<{ started: number; skipped: number; strategy: StrategyName; results: SearchResult[] }> {
+  const { data } = await api.post("/api/jobs/results/start", {
+    run_id: runId,
+    result_ids: resultIds,
+    strategy,
+  });
   return data;
 }
 

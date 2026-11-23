@@ -24,6 +24,12 @@ settings = get_settings()
 BACKEND_ROOT = DATA_DIR.parent
 
 
+def _job_strategy(job: Job | None) -> str | None:
+    """Resume strategy chosen when the job was started (kept in its raw payload)."""
+    payload = job.raw_payload if job is not None else None
+    return payload.get("strategy") if isinstance(payload, dict) else None
+
+
 @router.get("/applications")
 async def list_applications() -> list[dict[str, Any]]:
     async with AsyncSessionLocal() as session:
@@ -175,6 +181,8 @@ async def rerun_pipeline(application_id: str) -> dict[str, str]:
         run_id = await run_id_for_job(application.job_id, manual_action="Manual re-run")
         message = {
             "run_id": run_id,
+            # Re-runs keep the resume strategy the job was started with.
+            "strategy": _job_strategy(application.job),
             "job_id": application.job_id,
             "company_name": application.company_name,
             "role_title": application.role_title,

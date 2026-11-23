@@ -19,6 +19,7 @@ import {
 import { useLiveRefresh } from "@/lib/useLiveRefresh";
 import type { RunDetail, RunSummary, SearchResultStatus } from "@/types";
 import { ResultCard } from "@/components/search/ResultCard";
+import { StrategyPicker, useStrategyChoice } from "@/components/search/StrategyPicker";
 import { Hint } from "@/components/runs/EventTimeline";
 import { fullTime, timeAgo } from "@/components/runs/runStyles";
 
@@ -173,6 +174,7 @@ function Results({ run, onSearchAgain }: { run: RunDetail; onSearchAgain: () => 
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const { data: resume } = useSWR("resume-status", getResumeStatus);
+  const strategy = useStrategyChoice();
 
   const tabParam = params.get("tab");
   const tab: SearchResultStatus = tabParam === "started" || tabParam === "dismissed" ? tabParam : "new";
@@ -219,8 +221,8 @@ function Results({ run, onSearchAgain }: { run: RunDetail; onSearchAgain: () => 
 
   const start = (ids: string[]) =>
     act(async () => {
-      const res = await startResults(run.id, ids);
-      return `Started ${res.started} job${res.started === 1 ? "" : "s"}. ${
+      const res = await startResults(run.id, ids, strategy.value);
+      return `Started ${res.started} job${res.started === 1 ? "" : "s"} with ${strategy.current.label.toLowerCase()}. ${
         res.started === 1 ? "It's" : "They're"
       } being scraped now and will move on to research.`;
     });
@@ -344,7 +346,13 @@ function Results({ run, onSearchAgain }: { run: RunDetail; onSearchAgain: () => 
                 />
                 {selectedIds.length > 0 ? `${selectedIds.length} selected` : "Select all"}
               </label>
-              <div className="ml-auto flex gap-2">
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                <StrategyPicker
+                  options={strategy.options}
+                  value={strategy.value}
+                  onChange={strategy.setValue}
+                  disabled={busy}
+                />
                 <button
                   type="button"
                   disabled={busy || selectedIds.length === 0}
@@ -363,6 +371,11 @@ function Results({ run, onSearchAgain }: { run: RunDetail; onSearchAgain: () => 
                   Start pipeline{selectedIds.length > 0 ? ` (${selectedIds.length})` : ""}
                 </button>
               </div>
+              {strategy.current.description && (
+                <p className="w-full text-xs text-zinc-500">
+                  {strategy.current.label}: {strategy.current.description}
+                </p>
+              )}
               {resume && !resume.uploaded && selectedIds.length > 0 && (
                 <p className="w-full text-xs text-amber-300">
                   No resume uploaded yet: tailoring will use a placeholder.{" "}

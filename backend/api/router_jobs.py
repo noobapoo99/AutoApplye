@@ -8,8 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from agents import scout_agent as _scout_agent  # noqa: F401
-from agents.base import AgentFactory
-from api.schemas import ReviewDecisionRequest, SearchJobsRequest, SearchResultsRequest
+from agents.base import DEFAULT_STRATEGY, RESUME_STRATEGIES, AgentFactory, strategy_label, strategy_options
+from api.schemas import ReviewDecisionRequest, SearchJobsRequest, SearchResultsRequest, StartResultsRequest
 from core.config import get_settings
 from core.queue import JD_ENRICHED, JD_RAW, JD_READY, queue_manager
 from core.tracking import FAILED, INFO, MANUAL, SEARCH, record_event, run_id_for_job, start_run
@@ -32,7 +32,7 @@ async def search_jobs(
         pipeline_id,
         kind="search",
         query=request.query,
-        params={"max_jobs": request.max_jobs, "strategy": request.strategy},
+        params={"max_jobs": request.max_jobs},
     )
 
     async def run_pipeline() -> None:
@@ -59,7 +59,6 @@ async def search_jobs(
                     "search_query": request.query,
                     "job_id": pipeline_id,
                     "run_id": pipeline_id,
-                    "strategy": request.strategy,
                 }
             )
             jobs_found = len(result.get("listings", []))
@@ -108,27 +107,41 @@ async def _require_run(run_id: str) -> PipelineRun:
     return run
 
 
+@router.get("/strategies")
+async def list_strategies() -> dict[str, Any]:
+    """Resume edit strategies the user can pick when starting jobs."""
+    return {"default": DEFAULT_STRATEGY, "strategies": strategy_options()}
+
+
 @router.post("/results/start")
 async def start_results(
-    request: SearchResultsRequest,
+    request: StartResultsRequest,
     background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     """
     Send the chosen listings through the pipeline: scrape each one, then
     queue it for research. Starting a listing again retries it as the same job.
     """
+    strategy = request.strategy or DEFAULT_STRATEGY
+    if strategy not in RESUME_STRATEGIES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown strategy '{strategy}'. Choose one of: {', '.join(RESUME_STRATEGIES)}",
+        )
     run = await _require_run(request.run_id)
     started = await search_results.mark_started(request.run_id, request.result_ids)
     if not started:
         raise HTTPException(status_code=409, detail="None of these listings can be started (dismissed or unknown)")
+    for item in started:
+        item["strategy"] = strategy
 
     noun = "listing" if len(started) == 1 else "listings"
     await record_event(
         MANUAL,
         INFO,
         run_id=request.run_id,
-        message=f"Started the pipeline for {len(started)} {noun}",
-        data={"job_ids": [r["job_id"] for r in started]},
+        message=f"Started the pipeline for {len(started)} {noun} (resume strategy: {strategy_label(strategy)})",
+        data={"job_ids": [r["job_id"] for r in started], "strategy": strategy},
     )
 
     async def scrape_and_queue() -> None:
@@ -147,6 +160,7 @@ async def start_results(
     return {
         "started": len(started),
         "skipped": len(request.result_ids) - len(started),
+        "strategy": strategy,
         "results": started,
     }
 
@@ -195,6 +209,9 @@ async def review_application(
             raise HTTPException(status_code=404, detail="Application not found")
 
         run_id = await run_id_for_job(job_id, manual_action=f"Manual review: {request.decision}")
+        # Re-runs keep the resume strategy the job was started with.
+        raw = application.job.raw_payload if application.job else None
+        strategy = raw.get("strategy") if isinstance(raw, dict) else None
 
         if request.decision == "proceed":
             # Collected here and sent after commit so workers never see stale status.
@@ -213,6 +230,7 @@ async def review_application(
                     {
                         "job_id": job_id,
                         "run_id": run_id,
+                        "strategy": strategy,
                         "company_name": application.company_name,
                         "role_title": application.role_title,
                         "raw_text": application.job.raw_text if application.job else ""
@@ -229,6 +247,7 @@ async def review_application(
                     {
                         "job_id": job_id,
                         "run_id": run_id,
+                        "strategy": strategy,
                         "company_name": application.company_name,
                         "role_title": application.role_title,
                         "raw_text": application.job.raw_text if application.job else "",

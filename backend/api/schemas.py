@@ -7,7 +7,9 @@ class SearchJobsRequest(BaseModel):
     query: str = Field(min_length=1, max_length=200)
     # How many listings to show. Cheap now: nothing is scraped until you pick.
     max_jobs: int = Field(10, ge=1, le=50)
-    strategy: str = "keyword_injection"
+    # Deprecated: the resume strategy is chosen when starting jobs
+    # (POST /api/jobs/results/start). Accepted for older clients, ignored.
+    strategy: str | None = None
 
     @field_validator("query")
     @classmethod
@@ -23,6 +25,11 @@ class SearchResultsRequest(BaseModel):
 
     run_id: str
     result_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class StartResultsRequest(SearchResultsRequest):
+    # Resume edit strategy for these jobs (see GET /api/jobs/strategies).
+    strategy: str | None = None
 
 
 class ReviewDecisionRequest(BaseModel):

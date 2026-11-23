@@ -121,6 +121,9 @@ class JDScoutAgent(BaseAgent):
             if job is None:
                 continue
             scraped += 1
+            if item.get("strategy"):
+                # Chosen at start; carried through research to the resume stage.
+                job["strategy"] = item["strategy"]
             if await self._queue_job(run_id, job):
                 queued += 1
         return {"requested": len(results), "scraped": scraped, "queued": queued}

@@ -191,7 +191,6 @@ export function RunDetail({
   const meta = [
     typeof params.max_jobs === "number" &&
       `up to ${params.max_jobs} ${run.kind === "search" ? "listing" : "job"}${params.max_jobs === 1 ? "" : "s"}`,
-    typeof params.strategy === "string" && `strategy: ${params.strategy.replace(/_/g, " ")}`,
   ].filter(Boolean);
 
   return (

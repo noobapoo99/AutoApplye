@@ -12,6 +12,9 @@ from core.websocket import ws_manager
 
 logger = logging.getLogger(__name__)
 
+# Payload keys every agent passes on to the next stage unchanged.
+CARRY_FORWARD_KEYS = ("run_id", "strategy")
+
 
 class BaseAgent(ABC):
     agent_name: str = "base"
@@ -87,9 +90,11 @@ class BaseAgent(ABC):
         )
 
         result = await self.process(payload)
-        # Carry the run id downstream so the next stage joins the same run.
-        if payload_dict.get("run_id"):
-            result.setdefault("run_id", payload_dict["run_id"])
+        # Carry per-job choices downstream: the run id (so the next stage joins
+        # the same run) and the resume strategy (used by the resume stage).
+        for key in CARRY_FORWARD_KEYS:
+            if payload_dict.get(key):
+                result.setdefault(key, payload_dict[key])
 
         try:
             if not self.uses_hallucination_check:
@@ -218,6 +223,8 @@ def _extract_json_text(response: str) -> str:
 
 class KeywordInjectionStrategy:
     strategy_name = "keyword_injection"
+    label = "Keyword injection"
+    description = "Works the missing skills from the job into your existing bullet points."
 
     def __init__(self, llm: Any | None = None) -> None:
         self.llm = llm or llm_client
@@ -252,6 +259,8 @@ class KeywordInjectionStrategy:
 
 class SummaryRewriteStrategy:
     strategy_name = "summary_rewrite"
+    label = "Summary rewrite"
+    description = "Rewrites only your professional summary to match the job."
 
     def __init__(self, llm: Any | None = None) -> None:
         self.llm = llm or llm_client
@@ -291,6 +300,8 @@ class SummaryRewriteStrategy:
 
 class SkillsReorderStrategy:
     strategy_name = "skills_reorder"
+    label = "Skills reorder"
+    description = "Reorders your skills section so the most relevant come first. Lightest touch."
 
     def __init__(self, llm: Any | None = None) -> None:
         self.llm = llm or llm_client
@@ -332,6 +343,20 @@ RESUME_STRATEGIES: dict[str, ResumeEditStrategy] = {
     "summary_rewrite": SummaryRewriteStrategy(),
     "skills_reorder": SkillsReorderStrategy(),
 }
+DEFAULT_STRATEGY = "keyword_injection"
+
+
+def strategy_label(name: str | None) -> str:
+    strategy = RESUME_STRATEGIES.get(name or "")
+    return getattr(strategy, "label", None) or (name or DEFAULT_STRATEGY).replace("_", " ")
+
+
+def strategy_options() -> list[dict[str, str]]:
+    """Strategies the user can choose from, for the UI."""
+    return [
+        {"name": name, "label": strategy_label(name), "description": getattr(s, "description", "")}
+        for name, s in RESUME_STRATEGIES.items()
+    ]
 
 
 class AgentFactory:
@@ -366,7 +391,11 @@ __all__ = [
     "AgentFactory",
     "BaseAgent",
     "KeywordInjectionStrategy",
+    "CARRY_FORWARD_KEYS",
+    "DEFAULT_STRATEGY",
     "RESUME_STRATEGIES",
+    "strategy_label",
+    "strategy_options",
     "ResumeEditStrategy",
     "SkillsReorderStrategy",
     "SummaryRewriteStrategy",

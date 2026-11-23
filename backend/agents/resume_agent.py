@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 from docx import Document
 
-from agents.base import RESUME_STRATEGIES, AgentFactory, BaseAgent
+from agents.base import RESUME_STRATEGIES, AgentFactory, BaseAgent, strategy_label
 from core.config import get_settings
 from core.queue import JD_FLAGGED, JD_READY, queue_manager
 from core.resume_store import DATA_DIR
@@ -59,17 +59,40 @@ class ResumeEditorAgent(BaseAgent):
             if isinstance(before, (int, float)) and isinstance(after, (int, float))
             else "match score unavailable"
         )
+        used = result.get("strategy_used")
         details = {
             "match_score_before": before,
             "match_score_after": after,
-            "strategy": result.get("strategy_used"),
+            "strategy": used,
             "gap_skills": result.get("gap_skills"),
             "edited_filename": result.get("edited_filename"),
         }
+        how = strategy_label(used)
+        requested = result.get("strategy_requested")
+        if requested and requested != used:
+            how += f" (requested '{requested}' is unknown)"
+            details["strategy_requested"] = requested
         if result.get("needs_human_review"):
-            tracker.warn(f"Needs review ({scores}): {result.get('flag_reason') or ''}".strip(), **details)
+            tracker.warn(f"Needs review after {how} ({scores}): {result.get('flag_reason') or ''}".strip(), **details)
         else:
-            tracker.succeed(f"Resume tailored ({scores})", **details)
+            tracker.succeed(f"Resume tailored with {how} ({scores})", **details)
+
+    def describe_start(self, payload: dict[str, Any]) -> str:
+        name, _ = self._strategy_for(payload)
+        company, role = payload.get("company_name"), payload.get("role_title")
+        return f"Tailoring resume for {role or '?'} at {company or '?'} ({strategy_label(name)})"
+
+    def _strategy_for(self, payload: dict[str, Any]) -> tuple[str, Any]:
+        """
+        The strategy for this job: the one chosen when it was started, else this
+        worker's default. Never changes the agent itself, which handles many jobs.
+        """
+        requested = payload.get("strategy")
+        if requested and requested in RESUME_STRATEGIES:
+            return requested, RESUME_STRATEGIES[requested]
+        if requested:
+            logger.warning("Unknown resume strategy %r; using %s", requested, self.strategy_name)
+        return self.strategy_name, self.strategy
 
     def __init__(
         self,
@@ -109,6 +132,7 @@ class ResumeEditorAgent(BaseAgent):
             or (synthesis or {}).get("key_skills_extended")
         )
 
+        strategy_name, strategy = self._strategy_for(payload_dict)
         resume_text = self._load_resume_text()
         await ws_manager.publish_event(
             "agent_progress",
@@ -148,13 +172,13 @@ class ResumeEditorAgent(BaseAgent):
             "agent_progress",
             agent=self.agent_name,
             job_id=job_id,
-            message=f"Applying {self.strategy_name} strategy...",
+            message=f"Applying {strategy_label(strategy_name)}...",
             step=3,
             total_steps=5
         )
         try:
             edit_result = await asyncio.wait_for(
-                self.strategy.edit(resume_text, jd_text, gap_skills),
+                strategy.edit(resume_text, jd_text, gap_skills),
                 timeout=60.0
             )
         except TimeoutError:
@@ -173,7 +197,7 @@ class ResumeEditorAgent(BaseAgent):
             match_score_before,
             edit_result,
             gap_skills,
-            self.strategy_name,
+            strategy_name,
         )
 
         await ws_manager.publish_event(
@@ -185,7 +209,7 @@ class ResumeEditorAgent(BaseAgent):
             total_steps=5
         )
 
-        edited_resume_file = RESUME_DIR / f"{job_id}_{self.strategy_name}.docx"
+        edited_resume_file = RESUME_DIR / f"{job_id}_{strategy_name}.docx"
         edited_resume_path = self._save_edited_resume(
             edit_result,
             edited_resume_file,
@@ -214,7 +238,8 @@ class ResumeEditorAgent(BaseAgent):
                 "match_score_after": match_score_after,
                 "present_skills": present_skills,
                 "gap_skills": gap_skills,
-                "strategy_used": self.strategy_name,
+                "strategy_used": strategy_name,
+                "strategy_requested": payload_dict.get("strategy"),
                 "edit_result": edit_result,
                 "edited_resume_path": edited_resume_path,
                 "needs_human_review": needs_human_review,
