@@ -18,9 +18,10 @@ import agents.gmail_agent  # noqa: F401
 import agents.research_agent  # noqa: F401
 import agents.resume_agent  # noqa: F401
 import agents.scout_agent  # noqa: F401
+import agents.scrape_agent  # noqa: F401
 from agents.base import AgentFactory
 from core.health import heartbeat_loop
-from core.queue import JD_ENRICHED, JD_RAW, JD_READY, queue_manager
+from core.queue import JD_ENRICHED, JD_RAW, JD_READY, JD_SCRAPE, queue_manager
 from core.tracking import FAILED, INFO, WORKER, record_event
 
 logger = structlog.get_logger()
@@ -28,6 +29,7 @@ WORKER_TYPE = os.environ.get("WORKER_TYPE", "research")
 
 # Maps worker type → which queue to consume
 QUEUE_MAP = {
+    "scrape":      JD_SCRAPE,
     "research":    JD_RAW,
     "resume":      JD_ENRICHED,
     "application": JD_READY,
@@ -43,7 +45,10 @@ async def run_queue_worker():
     async def handle(payload: dict):
         await agent.run(payload)
 
-    await queue_manager.consume(queue_key, handle)
+    # Each scrape runs a headless browser; cap how many run at once per worker.
+    # Run more scrape workers to go faster. Other workers keep the default.
+    prefetch = int(os.environ.get("SCRAPE_CONCURRENCY", "2")) if WORKER_TYPE == "scrape" else None
+    await queue_manager.consume(queue_key, handle, prefetch=prefetch)
     # Run forever — future never resolves
     await asyncio.get_event_loop().create_future()
 

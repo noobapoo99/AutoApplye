@@ -11,8 +11,18 @@ from agents import scout_agent as _scout_agent  # noqa: F401
 from agents.base import DEFAULT_STRATEGY, RESUME_STRATEGIES, AgentFactory, strategy_label, strategy_options
 from api.schemas import ReviewDecisionRequest, SearchJobsRequest, SearchResultsRequest, StartResultsRequest
 from core.config import get_settings
-from core.queue import JD_ENRICHED, JD_RAW, JD_READY, queue_manager
-from core.tracking import FAILED, INFO, MANUAL, SEARCH, record_event, run_id_for_job, start_run
+from core.queue import JD_ENRICHED, JD_RAW, JD_READY, JD_SCRAPE, queue_manager
+from core.tracking import (
+    FAILED,
+    INFO,
+    MANUAL,
+    QUEUED,
+    SCRAPE,
+    SEARCH,
+    record_event,
+    run_id_for_job,
+    start_run,
+)
 from core.websocket import event_payload, ws_manager
 from db import search_results
 from db.models import Application, ApplicationStatus, AsyncSessionLocal, PipelineRun
@@ -114,13 +124,11 @@ async def list_strategies() -> dict[str, Any]:
 
 
 @router.post("/results/start")
-async def start_results(
-    request: StartResultsRequest,
-    background_tasks: BackgroundTasks,
-) -> dict[str, Any]:
+async def start_results(request: StartResultsRequest) -> dict[str, Any]:
     """
-    Send the chosen listings through the pipeline: scrape each one, then
-    queue it for research. Starting a listing again retries it as the same job.
+    Send the chosen listings through the pipeline: queue each one for the
+    scrape worker, which scrapes it and hands it to research. Starting a
+    listing again retries it as the same job.
     """
     strategy = request.strategy or DEFAULT_STRATEGY
     if strategy not in RESUME_STRATEGIES:
@@ -128,12 +136,10 @@ async def start_results(
             status_code=422,
             detail=f"Unknown strategy '{strategy}'. Choose one of: {', '.join(RESUME_STRATEGIES)}",
         )
-    run = await _require_run(request.run_id)
+    await _require_run(request.run_id)
     started = await search_results.mark_started(request.run_id, request.result_ids)
     if not started:
         raise HTTPException(status_code=409, detail="None of these listings can be started (dismissed or unknown)")
-    for item in started:
-        item["strategy"] = strategy
 
     noun = "listing" if len(started) == 1 else "listings"
     await record_event(
@@ -144,21 +150,39 @@ async def start_results(
         data={"job_ids": [r["job_id"] for r in started], "strategy": strategy},
     )
 
-    async def scrape_and_queue() -> None:
+    queued, failed = 0, 0
+    for item in started:
+        message = {
+            "job_id": item["job_id"],
+            "run_id": request.run_id,
+            "url": item["url"],
+            "strategy": strategy,
+            # Search preview, used if scraping can't extract these.
+            "company_name": item["company_name"],
+            "role_title": item["role_title"],
+            "location": item["location"],
+        }
+        label = {"url": item["url"], "company_name": item["company_name"], "role_title": item["role_title"]}
         try:
-            scout = AgentFactory.create("scout", search_query=run.query, max_jobs=len(started))
-            await scout.start_jobs(request.run_id, started)
+            await queue_manager.publish(JD_SCRAPE, message, "jd.scrape.new")
         except Exception as exc:
-            # Per-listing failures are recorded by start_jobs; this is a setup failure.
-            logger.exception("Starting listings for run %s failed", request.run_id)
+            failed += 1
+            logger.exception("Failed to queue job %s for scraping", item["job_id"])
             await record_event(
-                MANUAL, FAILED, run_id=request.run_id,
-                message=f"Couldn't start the selected listings: {type(exc).__name__}: {exc}", error=exc,
+                SCRAPE, FAILED, run_id=request.run_id, job_id=item["job_id"],
+                message=f"Couldn't queue for Scrape: {type(exc).__name__}: {exc}", error=exc, data=label,
             )
+            continue
+        queued += 1
+        await record_event(
+            SCRAPE, QUEUED, run_id=request.run_id, job_id=item["job_id"],
+            message="Queued for scraping", data=label,
+        )
 
-    background_tasks.add_task(scrape_and_queue)
     return {
         "started": len(started),
+        "queued": queued,
+        "failed": failed,
         "skipped": len(request.result_ids) - len(started),
         "strategy": strategy,
         "results": started,

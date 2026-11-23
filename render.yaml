@@ -12,11 +12,25 @@ services:
         value: "3.11.0"
 
   - type: worker
+    name: worker-scrape
+    runtime: python
+    rootDir: backend
+    # Needs a browser for scraping (and tesseract for OCR).
+    buildCommand: pip install -r requirements.txt && playwright install chromium && playwright install-deps chromium
+    startCommand: python -m workers.worker
+    plan: free
+    envVars:
+      - key: WORKER_TYPE
+        value: scrape
+      - key: SCRAPE_CONCURRENCY
+        value: "1"
+
+  - type: worker
     name: worker-research
     runtime: python
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: python workers/worker.py
+    startCommand: python -m workers.worker  # module form so `core` etc. import
     plan: free
     envVars:
       - key: WORKER_TYPE
@@ -27,18 +41,30 @@ services:
     runtime: python
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: python workers/worker.py
+    startCommand: python -m workers.worker  # module form so `core` etc. import
     plan: free
     envVars:
       - key: WORKER_TYPE
         value: resume
 
   - type: worker
+    name: worker-application
+    runtime: python
+    rootDir: backend
+    # Fills in application forms in a browser.
+    buildCommand: pip install -r requirements.txt && playwright install chromium && playwright install-deps chromium
+    startCommand: python -m workers.worker
+    plan: free
+    envVars:
+      - key: WORKER_TYPE
+        value: application
+
+  - type: worker
     name: worker-gmail
     runtime: python
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: python workers/worker.py
+    startCommand: python -m workers.worker  # module form so `core` etc. import
     plan: free
     envVars:
       - key: WORKER_TYPE

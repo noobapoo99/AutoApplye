@@ -112,27 +112,6 @@ async def test_strategy_is_carried_through_intermediate_stages(monkeypatch):
     assert emitted["strategy"] == "skills_reorder" and emitted["run_id"] == "r"
 
 
-@pytest.mark.asyncio
-async def test_start_jobs_stamps_strategy_on_each_job(monkeypatch):
-    from agents import scout_agent
-
-    queued = []
-
-    async def fake_scrape(self, url, job_id, preview=None):
-        return {"job_id": job_id, "source_url": url, "company_name": "Acme", "role_title": "Dev"}
-
-    async def fake_queue(self, run_id, job_payload):
-        queued.append(job_payload)
-        return True
-
-    monkeypatch.setattr(scout_agent.JDScoutAgent, "_scrape_job", fake_scrape)
-    monkeypatch.setattr(scout_agent.JDScoutAgent, "_queue_job", fake_queue)
-    await scout_agent.JDScoutAgent(llm=object(), scorer=object()).start_jobs(
-        "r", [{"url": "u", "job_id": "j1", "strategy": "summary_rewrite"}]
-    )
-    assert queued[0]["strategy"] == "summary_rewrite"
-
-
 def test_job_strategy_reads_raw_payload():
     from types import SimpleNamespace
 

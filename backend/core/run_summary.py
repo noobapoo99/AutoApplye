@@ -17,6 +17,7 @@ from core.tracking import (
     FAILED,
     INFO,
     JOB_STAGES,
+    QUEUED,
     RESEARCH,
     RESUME,
     SCRAPE,
@@ -34,11 +35,11 @@ STALL_AFTER = timedelta(minutes=10)
 RUNNING_STALL_AFTER = timedelta(minutes=15)
 
 NEXT_STAGE = {SCRAPE: RESEARCH, RESEARCH: RESUME, RESUME: APPLY}
-WORKER_FOR_STAGE = {RESEARCH: "research", RESUME: "resume", APPLY: "application"}
+WORKER_FOR_STAGE = {SCRAPE: "scrape", RESEARCH: "research", RESUME: "resume", APPLY: "application"}
 # What executes each stage, for "is X running?" messages.
 RUNNER_FOR_STAGE = {
     SEARCH: "API server",
-    SCRAPE: "API server",
+    SCRAPE: "scrape worker",
     RESEARCH: "research worker",
     RESUME: "resume worker",
     APPLY: "application worker",
@@ -50,7 +51,13 @@ STAGE_LABEL = {
     RESUME: "Resume",
     APPLY: "Apply",
 }
-_STATE_FOR_STATUS = {STARTED: "running", SUCCEEDED: "done", WARNING: "warning", FAILED: "failed"}
+_STATE_FOR_STATUS = {
+    QUEUED: "queued",
+    STARTED: "running",
+    SUCCEEDED: "done",
+    WARNING: "warning",
+    FAILED: "failed",
+}
 
 # Plain-English explanations for common failures, checked in order against
 # "<error_type> <error> <message>". First match wins.
@@ -146,7 +153,7 @@ def stage_states(events: Iterable[Any], stages: Iterable[str] = JOB_STAGES) -> d
             "message": _get(outcome, "message") or "",
             "error": _get(outcome, "error"),
             "started_at": _iso(_get(started, "created_at")) if started else None,
-            "finished_at": _iso(_get(outcome, "created_at")) if state != "running" else None,
+            "finished_at": _iso(_get(outcome, "created_at")) if state not in ("running", "queued") else None,
             "duration_ms": _get(outcome, "duration_ms"),
             "event_id": _get(outcome, "id"),
         }
@@ -180,7 +187,20 @@ def job_summary(
         current_stage = _get(current, "stage")
         status = _get(current, "status")
         name = STAGE_LABEL.get(current_stage, current_stage)
-        if status == STARTED:
+        if status == QUEUED:
+            waited = now - _get(current, "created_at")
+            waiting_for = WORKER_FOR_STAGE.get(current_stage)
+            if waited > STALL_AFTER:
+                state = "stalled"
+                detail = f"Queued for {name} for {_format_wait(waited)} — is the {waiting_for} worker running?"
+                hint = (
+                    f"Check the {waiting_for} worker in the health bar above. If it's down, start it; "
+                    "the job is still in the queue and will continue when it comes back."
+                )
+            else:
+                state = "waiting"
+                detail = f"Queued for {name} ({_format_wait(waited)})"
+        elif status == STARTED:
             stage_activity = _latest(e for e in events if _get(e, "stage") == current_stage)
             silent_for = now - _get(stage_activity, "created_at")
             progress = stages[current_stage].get("progress")

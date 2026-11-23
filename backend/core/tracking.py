@@ -44,6 +44,8 @@ SUCCEEDED = "succeeded"
 FAILED = "failed"
 WARNING = "warning"
 INFO = "info"
+# Handed to a queue, waiting for a worker to pick it up.
+QUEUED = "queued"
 
 # Payload keys that are huge or useless to a human reading the timeline.
 _DROP_KEYS = {
@@ -326,6 +328,7 @@ __all__ = [
     "INFO",
     "JOB_STAGES",
     "MANUAL",
+    "QUEUED",
     "QUEUE",
     "RESEARCH",
     "RESUME",

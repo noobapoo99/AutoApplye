@@ -198,7 +198,14 @@ export async function startResults(
   runId: string,
   resultIds: string[],
   strategy: StrategyName,
-): Promise<{ started: number; skipped: number; strategy: StrategyName; results: SearchResult[] }> {
+): Promise<{
+  started: number;
+  queued: number;
+  failed: number;
+  skipped: number;
+  strategy: StrategyName;
+  results: SearchResult[];
+}> {
   const { data } = await api.post("/api/jobs/results/start", {
     run_id: runId,
     result_ids: resultIds,

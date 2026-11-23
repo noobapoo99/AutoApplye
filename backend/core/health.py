@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_S = 30
 HEARTBEAT_TTL_S = 90
-WORKER_TYPES = ("research", "resume", "application", "gmail")
+WORKER_TYPES = ("scrape", "research", "resume", "application", "gmail")
 _CHECK_TIMEOUT_S = 3.0
 
 

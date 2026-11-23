@@ -1,6 +1,41 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: worker-scrape
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker-scrape
+  template:
+    metadata:
+      labels:
+        app: worker-scrape
+    spec:
+      containers:
+        - name: worker
+          image: autoapply-api:latest
+          command: ["python", "-m", "workers.worker"]
+          env:
+            - name: WORKER_TYPE
+              value: scrape
+            - name: SCRAPE_CONCURRENCY
+              value: "2"
+          envFrom:
+            - secretRef:
+                name: autoapply-secrets
+          resources:
+            # Headless Chromium per concurrent scrape.
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1536Mi"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: worker-research
 spec:
   replicas: 1
@@ -15,6 +50,8 @@ spec:
       containers:
         - name: worker
           image: autoapply-api:latest
+          # Without this the image's default command (the API server) would run.
+          command: ["python", "-m", "workers.worker"]
           env:
             - name: WORKER_TYPE
               value: research
@@ -46,6 +83,8 @@ spec:
       containers:
         - name: worker
           image: autoapply-api:latest
+          # Without this the image's default command (the API server) would run.
+          command: ["python", "-m", "workers.worker"]
           env:
             - name: WORKER_TYPE
               value: resume
@@ -77,6 +116,8 @@ spec:
       containers:
         - name: worker
           image: autoapply-api:latest
+          # Without this the image's default command (the API server) would run.
+          command: ["python", "-m", "workers.worker"]
           env:
             - name: WORKER_TYPE
               value: application
@@ -108,6 +149,8 @@ spec:
       containers:
         - name: worker
           image: autoapply-api:latest
+          # Without this the image's default command (the API server) would run.
+          command: ["python", "-m", "workers.worker"]
           env:
             - name: WORKER_TYPE
               value: gmail

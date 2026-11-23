@@ -22,7 +22,12 @@ import {
 
 /** Visual state for one stage chip, including "queued"/"stuck" for the next stage. */
 function chipState(job: JobRun, stage: (typeof JOB_STAGES)[number], summary: StageSummary) {
-  if (job.state === "stalled" && stage === job.current_stage && summary.state === "running") return "stuck";
+  if (
+    job.state === "stalled" &&
+    stage === job.current_stage &&
+    (summary.state === "running" || summary.state === "queued")
+  )
+    return "stuck";
   if (summary.state !== "pending") return summary.state;
   // The next stage is only "queued"/"stuck" when the current one finished and is
   // waiting for hand-off (not when the current stage itself is stuck mid-run).

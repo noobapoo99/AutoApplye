@@ -11,16 +11,21 @@ from core.config import get_settings
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
+JD_SCRAPE = "jd.scrape"
 JD_RAW = "jd.raw"
 JD_ENRICHED = "jd.enriched"
 JD_READY = "jd.ready"
+# Not published to any more: flagged jobs are read from the database
+# (Flagged page). Kept so existing deployments' queue declarations match.
 JD_FLAGGED = "jd.flagged"
 DLQ_EMAIL = "dlq.email"
 DLQ_APPLICATION = "dlq.application"
 DLQ_RESEARCH = "dlq.research"
+DLQ_SCRAPE = "dlq.scrape"
 EXCHANGE_NAME = "jd.exchange"
 
 PRIMARY_QUEUES = {
+    JD_SCRAPE,
     JD_RAW,
     JD_ENRICHED,
     JD_READY,
@@ -30,9 +35,11 @@ DLQ_QUEUES = {
     DLQ_EMAIL,
     DLQ_APPLICATION,
     DLQ_RESEARCH,
+    DLQ_SCRAPE,
 }
 ALL_QUEUES = PRIMARY_QUEUES | DLQ_QUEUES
 PRIMARY_TO_DLQ = {
+    JD_SCRAPE: DLQ_SCRAPE,
     JD_RAW: DLQ_RESEARCH,
     JD_ENRICHED: DLQ_RESEARCH,
     JD_READY: DLQ_APPLICATION,
@@ -40,6 +47,7 @@ PRIMARY_TO_DLQ = {
 }
 
 QUEUES = {
+    "JD_SCRAPE": JD_SCRAPE,
     "JD_RAW": JD_RAW,
     "JD_ENRICHED": JD_ENRICHED,
     "JD_READY": JD_READY,
@@ -47,6 +55,7 @@ QUEUES = {
     "DLQ_EMAIL": DLQ_EMAIL,
     "DLQ_APPLICATION": DLQ_APPLICATION,
     "DLQ_RESEARCH": DLQ_RESEARCH,
+    "DLQ_SCRAPE": DLQ_SCRAPE,
 }
 
 
@@ -136,9 +145,17 @@ class QueueManager:
         self,
         queue_key: str,
         handler: Callable[[Any], Awaitable[None]],
+        prefetch: int | None = None,
     ) -> str:
+        """
+        Consume ``queue_key``. ``prefetch`` caps how many messages this
+        consumer handles at once (e.g. browser sessions for scraping);
+        None keeps RabbitMQ's default (no limit).
+        """
         self._validate_queue_key(queue_key)
         await self.connect()
+        if prefetch:
+            await self._channel.set_qos(prefetch_count=prefetch)
         queue = self._queues[queue_key]
 
         async def _callback(message: Any) -> None:
@@ -209,6 +226,8 @@ queue_manager = QueueManager()
 
 
 __all__ = [
+    "DLQ_SCRAPE",
+    "JD_SCRAPE",
     "DLQ_APPLICATION",
     "DLQ_EMAIL",
     "DLQ_RESEARCH",

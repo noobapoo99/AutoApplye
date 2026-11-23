@@ -145,6 +145,9 @@ export function useAgentLogs() {
       };
 
       socket.onerror = () => {
+        // Closing a socket that is still connecting (on unmount, and on every
+        // mount in React's dev mode) fires an error event. That's us, not a fault.
+        if (cancelled) return;
         setConnected(false);
         addEntry({
           type: "websocket",

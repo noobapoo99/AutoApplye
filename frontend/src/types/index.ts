@@ -108,7 +108,7 @@ export interface UserProfile {
 // ---------------------------------------------------------------------------
 
 export type StageName = "search" | "scrape" | "research" | "resume" | "apply";
-export type StageState = "pending" | "running" | "done" | "warning" | "failed";
+export type StageState = "pending" | "queued" | "running" | "done" | "warning" | "failed";
 export type JobRunState =
   | "pending"
   | "running"

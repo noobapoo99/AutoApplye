@@ -19,6 +19,7 @@ const IMPACT: Record<string, string> = {
   database: "Nothing can be saved or shown.",
   redis: "Live updates, caching and worker heartbeats are unavailable.",
   rabbitmq: "Jobs can't move between stages until it's back.",
+  scrape: "Jobs you start on the Search page will wait in the scrape queue.",
   research: "Scraped jobs will wait in the research queue.",
   resume: "Researched jobs will wait in the resume queue.",
   application: "Tailored jobs won't be submitted.",

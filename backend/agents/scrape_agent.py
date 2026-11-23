@@ -1,0 +1,334 @@
+"""
+Scrape one job listing: open the page, read it (DOM text + OCR of a
+screenshot), extract structured details with the LLM, then hand the job to
+research. Runs in the scrape worker (WORKER_TYPE=scrape), one queue message
+per listing the user started on the Search page.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin
+from uuid import uuid4
+
+import pytesseract
+from PIL import Image
+from playwright.async_api import Page, async_playwright
+
+from agents.base import AgentFactory, BaseAgent
+from core.queue import JD_RAW, queue_manager
+from core.tracking import SCRAPE, StageTracker
+
+logger = logging.getLogger(__name__)
+SCREENSHOT_DIR = Path("/tmp/screenshots")
+STRUCTURED_SCHEMA_DEFAULTS = {
+    "company_name": "",
+    "role_title": "",
+    "location": "",
+    "required_skills": [],
+    "nice_to_have_skills": [],
+    "experience_years": None,
+    "salary_range": "",
+    "job_type": "",
+    "summary": "",
+}
+# Fields the search preview already knows; used if extraction comes up empty.
+PREVIEW_FIELDS = ("company_name", "role_title", "location")
+
+
+@AgentFactory.register("scrape")
+class JobScrapeAgent(BaseAgent):
+    """
+    Message: {"job_id", "url", "run_id", "strategy"?, "company_name"?,
+    "role_title"?, "location"?} (the last three from the search preview).
+    Stateless per message, so one worker can scrape several listings at once.
+    """
+
+    agent_name = "job_scraper"
+    stage = SCRAPE
+    uses_hallucination_check = False  # matches previous behaviour; extraction is checked downstream
+
+    def validate_input(self, payload: Any) -> bool:
+        return isinstance(payload, dict) and bool(payload.get("job_id")) and bool(payload.get("url"))
+
+    def describe_start(self, payload: dict[str, Any]) -> str:
+        return f"Scraping {payload.get('url')}"
+
+    async def process(self, payload: Any) -> dict[str, Any]:
+        url, job_id = str(payload["url"]), str(payload["job_id"])
+        job = await self._scrape_page(url, job_id)
+        for key in PREVIEW_FIELDS:
+            if not job.get(key) and payload.get(key):
+                job[key] = payload[key]
+        return job
+
+    async def emit_result(self, result: dict[str, Any], original_payload: Any) -> None:
+        from db.persistence import upsert_job
+
+        # Persist first so the job shows on the dashboard, then hand to research.
+        try:
+            await upsert_job(result)
+        except Exception:
+            logger.exception("Failed to persist job %s to DB", result.get("job_id"))
+        await queue_manager.publish(JD_RAW, result, "jd.raw.new")
+
+    def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
+        details = {
+            "url": result.get("source_url"),
+            "company_name": result.get("company_name") or None,
+            "role_title": result.get("role_title") or None,
+        }
+        label = f"{result.get('role_title') or 'Unknown role'} at {result.get('company_name') or 'unknown company'}"
+        if result.get("structured_extraction_error"):
+            tracker.warn(
+                f"Scraped {label}, but details extraction failed: {result['structured_extraction_error']}",
+                **details,
+            )
+        else:
+            tracker.succeed(f"Scraped {label}", **details)
+
+    async def _scrape_page(self, url: str, job_id: str) -> dict[str, Any]:
+        browser = None
+        page = None
+        screenshot_path = SCREENSHOT_DIR / f"{uuid4()}.png"
+
+        try:
+            SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+            async with async_playwright() as playwright:
+                browser = await playwright.chromium.launch(headless=True)
+                page = await browser.new_page()
+                await page.goto(url, wait_until="domcontentloaded")
+                await page.wait_for_timeout(2000)
+                await page.screenshot(path=str(screenshot_path), full_page=True)
+                dom_text = await page.evaluate("document.body.innerText")
+                external_apply_url = await self._find_apply_url(page)
+        except Exception:
+            logger.exception("Failed to scrape job from %s", url)
+            raise
+        finally:
+            if page is not None:
+                try:
+                    await page.close()
+                except Exception:
+                    logger.debug("Failed to close page for %s", url, exc_info=True)
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    logger.debug("Failed to close browser for %s", url, exc_info=True)
+
+        try:
+            ocr_text = await asyncio.to_thread(self._ocr_screenshot, screenshot_path)
+            combined_text = self._combine_text(dom_text, ocr_text)
+            structured = await self._extract_structured(combined_text, url)
+
+            structured_error = structured.pop("structured_extraction_error", None)
+            result = {
+                "job_id": job_id,
+                "source_url": url,
+                "raw_text": combined_text[:5000],
+                "screenshot_path": str(screenshot_path),
+                "screenshot_b64": self._img_to_b64(screenshot_path),
+                "external_apply_url": external_apply_url,
+                **structured,
+            }
+            if structured_error:
+                result["structured_extraction_error"] = structured_error
+            return result
+        except Exception:
+            logger.exception("Failed post-processing scraped job from %s", url)
+            raise
+
+    async def _find_apply_url(self, page: Page) -> str | None:
+        anchors = await page.eval_on_selector_all(
+            "a[href]",
+            """
+            (elements) => elements.map((element) => ({
+                href: element.getAttribute('href') || '',
+                text: (element.innerText || '').trim(),
+                ariaLabel: (element.getAttribute('aria-label') || '').trim(),
+            }))
+            """,
+        )
+
+        candidates: list[tuple[int, str]] = []
+        for anchor in anchors:
+            href = str(anchor.get("href") or "").strip()
+            if not href:
+                continue
+
+            haystack = " ".join(
+                [
+                    str(anchor.get("text") or ""),
+                    str(anchor.get("ariaLabel") or ""),
+                    href,
+                ]
+            ).lower()
+
+            score = 0
+            if "easy apply" in haystack:
+                score += 3
+            if "apply" in haystack:
+                score += 2
+            if "application" in haystack:
+                score += 1
+
+            if score > 0:
+                candidates.append((score, urljoin(page.url, href)))
+
+        if not candidates:
+            return None
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1]
+
+    async def _extract_structured(self, text: str, url: str) -> dict[str, Any]:
+        system = (
+            "You extract factual job posting metadata. Use only the supplied job text, "
+            "do not invent missing details, and return JSON only."
+        )
+        prompt = (
+            "Extract structured information from the following job posting text.\n\n"
+            f"Source URL: {url}\n\n"
+            "Return a JSON object with exactly these keys. Crucially, each value must be "
+            "a single string (not a list), representing the primary job on the page:\n"
+            "{"
+            '"company_name": "Full legal company name (single string)", '
+            '"role_title": "Full job title (single string)", '
+            '"location": "City, State/Country", '
+            '"required_skills": [], '
+            '"nice_to_have_skills": [], '
+            '"experience_years": null, '
+            '"salary_range": "", '
+            '"job_type": "", '
+            '"summary": "Brief 1-2 sentence job overview"'
+            "}\n\n"
+            "Job text:\n"
+            f"{text[:5000]}"
+        )
+
+        try:
+            response = await self.llm.complete(
+                prompt=prompt,
+                system=system,
+                use_cache=False,
+            )
+            normalized_text = self._strip_markdown_fences(response)
+            parsed = json.loads(normalized_text)
+            if not isinstance(parsed, dict):
+                raise ValueError("Structured extraction response was not a JSON object")
+            return self._normalize_structured(parsed)
+        except Exception as exc:
+            fallback = self._empty_structured_payload()
+            fallback["summary"] = self._clean_summary_fallback(text)
+            fallback["structured_extraction_error"] = str(exc)
+            return fallback
+
+    @staticmethod
+    def _img_to_b64(path: str | Path) -> str:
+        image_bytes = Path(path).read_bytes()
+        return base64.b64encode(image_bytes).decode("utf-8")
+
+    @staticmethod
+    def _strip_markdown_fences(value: str) -> str:
+        stripped = value.strip()
+        fenced_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", stripped, re.DOTALL)
+        if fenced_match:
+            return fenced_match.group(1).strip()
+        return stripped
+
+    @staticmethod
+    def _normalize_structured(data: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(STRUCTURED_SCHEMA_DEFAULTS)
+        normalized.update({key: data.get(key) for key in STRUCTURED_SCHEMA_DEFAULTS})
+
+        normalized["company_name"] = str(
+            normalized.get("company_name")[0] 
+            if isinstance(normalized.get("company_name"), list) and normalized.get("company_name") 
+            else (normalized.get("company_name") or "Unknown Company")
+        )
+        normalized["role_title"] = str(
+            normalized.get("role_title")[0]
+            if isinstance(normalized.get("role_title"), list) and normalized.get("role_title")
+            else (normalized.get("role_title") or "Unknown Role")
+        )
+        normalized["location"] = str(normalized.get("location") or "")
+        normalized["salary_range"] = str(normalized.get("salary_range") or "")
+        normalized["job_type"] = str(normalized.get("job_type") or "")
+        normalized["summary"] = str(normalized.get("summary") or "")
+        normalized["required_skills"] = JobScrapeAgent._normalize_string_list(
+            normalized.get("required_skills")
+        )
+        normalized["nice_to_have_skills"] = JobScrapeAgent._normalize_string_list(
+            normalized.get("nice_to_have_skills")
+        )
+        normalized["experience_years"] = JobScrapeAgent._normalize_experience_years(
+            normalized.get("experience_years")
+        )
+        return normalized
+
+    @staticmethod
+    def _normalize_string_list(value: Any) -> list[str]:
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if value is None:
+            return []
+        string_value = str(value).strip()
+        return [string_value] if string_value else []
+
+    @staticmethod
+    def _normalize_experience_years(value: Any) -> int | float | str | None:
+        if value in (None, ""):
+            return None
+        if isinstance(value, (int, float)):
+            return value
+        stripped = str(value).strip()
+        if not stripped:
+            return None
+        try:
+            numeric = float(stripped)
+            return int(numeric) if numeric.is_integer() else numeric
+        except ValueError:
+            return stripped
+
+    @staticmethod
+    def _empty_structured_payload() -> dict[str, Any]:
+        return {
+            "company_name": "",
+            "role_title": "",
+            "location": "",
+            "required_skills": [],
+            "nice_to_have_skills": [],
+            "experience_years": None,
+            "salary_range": "",
+            "job_type": "",
+            "summary": "",
+        }
+
+    @staticmethod
+    def _clean_summary_fallback(text: str) -> str:
+        cleaned = " ".join(text.split())
+        return cleaned[:500]
+
+    @staticmethod
+    def _combine_text(dom_text: str, ocr_text: str) -> str:
+        return f"{dom_text.strip()}\n\n--- OCR ---\n\n{ocr_text.strip()}".strip()
+
+    @staticmethod
+    def _ocr_screenshot(path: Path) -> str:
+        with Image.open(path) as image:
+            processed = image
+            if image.width > 1920:
+                ratio = 1920 / image.width
+                new_height = max(1, int(image.height * ratio))
+                processed = image.resize((1920, new_height))
+            return pytesseract.image_to_string(processed)
+
+
+__all__ = ["JobScrapeAgent"]

@@ -211,10 +211,11 @@ function Results({ run, onSearchAgain }: { run: RunDetail; onSearchAgain: () => 
     try {
       setNotice(await action());
       setSelected(new Set());
-      await refresh();
     } catch (err) {
       setActionError(errorMessage(err));
     } finally {
+      // Refresh either way: a partly failed action may still have changed listings.
+      await refresh();
       setBusy(false);
     }
   };
@@ -222,9 +223,17 @@ function Results({ run, onSearchAgain }: { run: RunDetail; onSearchAgain: () => 
   const start = (ids: string[]) =>
     act(async () => {
       const res = await startResults(run.id, ids, strategy.value);
-      return `Started ${res.started} job${res.started === 1 ? "" : "s"} with ${strategy.current.label.toLowerCase()}. ${
-        res.started === 1 ? "It's" : "They're"
-      } being scraped now and will move on to research.`;
+      const jobs = (n: number) => `${n} job${n === 1 ? "" : "s"}`;
+      if (res.queued === 0) {
+        throw new Error(
+          `Couldn't queue ${jobs(res.failed)} for scraping. The job queue (RabbitMQ) may be down; see the Started tab and the health bar on Runs.`,
+        );
+      }
+      return (
+        `Started ${jobs(res.queued)} with ${strategy.current.label.toLowerCase()}. The scrape worker will pick ` +
+        `${res.queued === 1 ? "it" : "them"} up and hand ${res.queued === 1 ? "it" : "them"} on to research.` +
+        (res.failed ? ` ${jobs(res.failed)} couldn't be queued; see the Started tab.` : "")
+      );
     });
   const dismiss = (ids: string[]) =>
     act(async () => {

@@ -12,7 +12,7 @@ from docx import Document
 
 from agents.base import RESUME_STRATEGIES, AgentFactory, BaseAgent, strategy_label
 from core.config import get_settings
-from core.queue import JD_FLAGGED, JD_READY, queue_manager
+from core.queue import JD_READY, queue_manager
 from core.resume_store import DATA_DIR
 from core.resume_store import get_resume_text as _get_resume_text
 from core.tracking import RESUME, StageTracker
@@ -257,15 +257,22 @@ class ResumeEditorAgent(BaseAgent):
         original_payload: Any,
     ) -> None:
         # Persist to DB before queuing
+        persist_error: Exception | None = None
         try:
             from db.persistence import upsert_application, upsert_resume_version
             resume_version_id = await upsert_resume_version(result)
             await upsert_application(result, resume_version_id=resume_version_id or None)
         except Exception as exc:
+            persist_error = exc
             logger.exception("Failed to persist resume results to DB: %s", exc)
 
         if result.get("needs_human_review"):
-            await queue_manager.publish(JD_FLAGGED, result, "jd.flagged.new")
+            # Flagged jobs wait for a person on the Flagged page, which reads the
+            # database (status flagged_human). Nothing consumes a queue for them,
+            # so the save is the hand-off: if it failed, fail the stage so the
+            # message is dead-lettered and can be retried, instead of vanishing.
+            if persist_error is not None:
+                raise RuntimeError("Couldn't save the flagged job for review") from persist_error
             return
 
         await queue_manager.publish(JD_READY, result, "jd.ready.new")

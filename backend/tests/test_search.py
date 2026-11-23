@@ -1,5 +1,4 @@
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -82,32 +81,3 @@ def test_scout_summary_messages(counts, status, fragment):
     tracker = StageTracker()
     JDScoutAgent(llm=object(), scorer=object()).summarize(result, tracker)
     assert tracker.status == status and fragment in tracker.message
-
-
-@pytest.mark.asyncio
-async def test_start_jobs_uses_preview_when_extraction_is_empty(monkeypatch):
-    from agents import scout_agent
-
-    monkeypatch.setattr(scout_agent, "record_event", AsyncMock())
-    monkeypatch.setattr("core.tracking.record_event", AsyncMock())
-    queued = []
-
-    async def fake_scrape(self, url, job_id):
-        return {"job_id": job_id, "source_url": url, "company_name": "", "role_title": ""}
-
-    async def fake_queue(self, run_id, job):
-        queued.append(job)
-        return True
-
-    monkeypatch.setattr(scout_agent.JDScoutAgent, "_scrape_job_untracked", fake_scrape)
-    monkeypatch.setattr(scout_agent.JDScoutAgent, "_queue_job", fake_queue)
-
-    agent = scout_agent.JDScoutAgent(llm=object(), scorer=object())
-    counts = await agent.start_jobs(
-        "run-1",
-        [{"url": "https://www.linkedin.com/jobs/view/1", "job_id": "job-1",
-          "company_name": "Stripe", "role_title": "Backend Engineer", "location": "Dublin"}],
-    )
-    assert counts == {"requested": 1, "scraped": 1, "queued": 1}
-    assert queued[0]["job_id"] == "job-1"
-    assert (queued[0]["company_name"], queued[0]["role_title"]) == ("Stripe", "Backend Engineer")
