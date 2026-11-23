@@ -355,6 +355,42 @@ class PipelineEvent(Base):
     )
 
 
+class SearchResult(Base):
+    """
+    One listing a search found, before anything is scraped.
+
+    The user picks which results to start (status "started", linked to a
+    job_id) or dismiss. Dismissed listings are hidden from later searches,
+    matched by ``url_key`` (a normalised listing URL).
+    """
+
+    __tablename__ = "search_results"
+    __table_args__ = (
+        Index("ix_search_results_run_rank", "run_id", "rank"),
+        Index("ix_search_results_url_key", "url_key"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+    run_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    url_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    source_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    title: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    role_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    company_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    snippet: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rank: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # new | started | dismissed
+    status: Mapped[str] = mapped_column(String(16), default="new", nullable=False)
+    job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 async def get_db() -> AsyncIterator[AsyncSession]:
     async with AsyncSessionLocal() as session:
         yield session
@@ -376,6 +412,7 @@ __all__ = [
     "PipelineEvent",
     "PipelineRun",
     "ResumeVersion",
+    "SearchResult",
     "get_db",
     "init_db",
 ]

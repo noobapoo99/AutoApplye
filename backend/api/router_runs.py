@@ -11,6 +11,7 @@ from sqlalchemy.orm import load_only
 
 from core.health import system_health
 from core.run_summary import hint_for, run_summary
+from db import search_results
 from db.models import AsyncSessionLocal, Job, PipelineEvent, PipelineRun
 
 router = APIRouter(prefix="/api", tags=["runs"])
@@ -108,9 +109,13 @@ async def list_runs(limit: int = Query(30, ge=1, le=100)) -> list[dict[str, Any]
     for event in events:
         by_run[event.run_id].append({col.key: getattr(event, col.key) for col in _SUMMARY_COLUMNS})
 
+    counts = await search_results.result_counts([r.id for r in runs])
     now = datetime.now(UTC)
     return [
-        run_summary(_run_dict(run), by_run.get(run.id, []), now, include_jobs=False)
+        run_summary(
+            _run_dict(run), by_run.get(run.id, []), now,
+            include_jobs=False, result_counts=counts.get(run.id),
+        )
         for run in runs
     ]
 
@@ -132,7 +137,36 @@ async def get_run(run_id: str) -> dict[str, Any]:
         ).all()
         labels = await _job_labels(session, {e.job_id for e in events if e.job_id})
 
-    summary = run_summary(_run_dict(run), list(events), datetime.now(UTC), labels)
+    results = await search_results.list_results(run_id)
+    counts: dict[str, int] = {}
+    for result in results:
+        counts[result["status"]] = counts.get(result["status"], 0) + 1
+        # Jobs that never got a Job row (e.g. scrape failed) are labelled from the search preview.
+        if result["job_id"] and result["job_id"] not in labels:
+            labels[result["job_id"]] = {
+                "company_name": result["company_name"],
+                "role_title": result["role_title"],
+                "source_url": result["url"],
+            }
+    summary = run_summary(_run_dict(run), list(events), datetime.now(UTC), labels, result_counts=counts)
+
+    # Results started in an earlier search point at that search's run.
+    here = {job["job_id"] for job in summary["jobs"]}
+    elsewhere = {r["job_id"] for r in results if r["job_id"] and r["job_id"] not in here}
+    other_runs: dict[str, str] = {}
+    if elsewhere:
+        async with AsyncSessionLocal() as session:
+            rows = await session.execute(
+                select(PipelineEvent.job_id, PipelineEvent.run_id)
+                .where(PipelineEvent.job_id.in_(elsewhere), PipelineEvent.run_id.is_not(None))
+                .order_by(PipelineEvent.created_at.desc())
+            )
+            for job_id, other_run in rows:
+                other_runs.setdefault(job_id, other_run)
+    for result in results:
+        job_id = result["job_id"]
+        result["job_run_id"] = run_id if job_id in here else other_runs.get(job_id)
+    summary["results"] = results
     for job in summary["jobs"]:
         job["source_url"] = labels.get(job["job_id"], {}).get("source_url") or job["source_url"]
     summary["run_events"] = [_event_dict(e, full=False) for e in events if not e.job_id]

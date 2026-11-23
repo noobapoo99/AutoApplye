@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   Inbox,
   LayoutDashboard,
+  Search,
   Settings2,
   Workflow,
 } from "lucide-react";
@@ -15,6 +16,7 @@ import { cn } from "@/lib/utils";
 
 const tabs = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/search", label: "Search", icon: Search },
   { href: "/runs", label: "Runs", icon: Workflow },
   { href: "/flagged", label: "Flagged Reviews", icon: AlertTriangle },
   { href: "/gmail", label: "Gmail Inbox", icon: Inbox },
@@ -27,7 +29,7 @@ export function Navigation() {
 
   return (
     <nav className="rounded-3xl border border-white/50 bg-white/75 p-2 shadow-panel backdrop-blur dark:border-white/10 dark:bg-slate-900/70">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = pathname === tab.href;

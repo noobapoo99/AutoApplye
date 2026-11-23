@@ -5,6 +5,7 @@ import {
   Clock,
   Flag,
   Info,
+  ListChecks,
   Loader2,
   PlayCircle,
   XCircle,
@@ -36,6 +37,7 @@ export const RUN_STATUS: Record<RunStatus, Tone> = {
   running: { label: "Running", icon: Loader2, spin: true, ...tones.sky },
   failed: { label: "Failed", icon: XCircle, ...tones.red },
   attention: { label: "Needs attention", icon: AlertTriangle, ...tones.amber },
+  awaiting: { label: "Awaiting your pick", icon: ListChecks, ...tones.sky },
   done: { label: "Done", icon: CheckCircle2, ...tones.emerald },
 };
 

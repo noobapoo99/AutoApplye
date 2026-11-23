@@ -98,8 +98,12 @@ class LeakyBucketRateLimiter:
 
 
 async def cache_get(key: str) -> Any | None:
-    client = get_redis_client()
-    raw_value = await client.get(key)
+    """Cached value, or None. Best-effort: Redis being down is a cache miss, not an error."""
+    try:
+        raw_value = await get_redis_client().get(key)
+    except Exception as exc:
+        logger.warning("Cache read skipped (Redis unavailable): %s", exc)
+        return None
     if raw_value is None:
         return None
 
@@ -111,8 +115,11 @@ async def cache_get(key: str) -> Any | None:
 
 
 async def cache_set(key: str, value: Any, ttl_seconds: int) -> None:
-    client = get_redis_client()
-    await client.set(key, json.dumps(value, default=str), ex=ttl_seconds)
+    """Best-effort: if Redis is down the value just isn't cached."""
+    try:
+        await get_redis_client().set(key, json.dumps(value, default=str), ex=ttl_seconds)
+    except Exception as exc:
+        logger.warning("Cache write skipped (Redis unavailable): %s", exc)
 
 
 def make_cache_key(*args: Any) -> str:

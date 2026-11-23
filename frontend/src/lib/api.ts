@@ -8,6 +8,7 @@ import type {
   ResumeStatus,
   RunDetail,
   RunSummary,
+  SearchResult,
   Stats,
   SystemHealth,
   UserProfile,
@@ -71,7 +72,7 @@ export async function submitReviewDecision(
 
 export async function triggerJobSearch(
   query: string,
-  max_jobs = 5,
+  max_jobs = 10,
   strategy: StrategyName = "keyword_injection",
 ): Promise<{ pipeline_id: string }> {
   const { data } = await api.post<{
@@ -176,5 +177,28 @@ export async function getEvents(params: {
 
 export async function getSystemHealth(): Promise<SystemHealth> {
   const { data } = await api.get<SystemHealth>("/api/system/health");
+  return data;
+}
+
+
+// ---------------------------------------------------------------------------
+// Search results: pick which listings go through the pipeline
+// ---------------------------------------------------------------------------
+
+export async function startResults(
+  runId: string,
+  resultIds: string[],
+): Promise<{ started: number; skipped: number; results: SearchResult[] }> {
+  const { data } = await api.post("/api/jobs/results/start", { run_id: runId, result_ids: resultIds });
+  return data;
+}
+
+export async function dismissResults(runId: string, resultIds: string[]): Promise<{ dismissed: number }> {
+  const { data } = await api.post("/api/jobs/results/dismiss", { run_id: runId, result_ids: resultIds });
+  return data;
+}
+
+export async function restoreResults(runId: string, resultIds: string[]): Promise<{ restored: number }> {
+  const { data } = await api.post("/api/jobs/results/restore", { run_id: runId, result_ids: resultIds });
   return data;
 }

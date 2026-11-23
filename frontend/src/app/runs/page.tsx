@@ -1,43 +1,17 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef } from "react";
+import { Suspense, useCallback } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import useSWR, { useSWRConfig } from "swr";
+import useSWR from "swr";
 import { Loader2, RefreshCw, Workflow } from "lucide-react";
 
 import { getEvents, getRun, getRuns, getSystemHealth } from "@/lib/api";
-import { useAgentLogs } from "@/lib/websocket";
+import { useLiveRefresh } from "@/lib/useLiveRefresh";
 import { RunDetail } from "@/components/runs/RunDetail";
 import { ErrorsFeed, RunList } from "@/components/runs/RunList";
 import { SystemHealthBar } from "@/components/runs/SystemHealthBar";
 
 type Tab = "runs" | "errors";
-
-/** Refetch run data when the backend pushes a pipeline event (debounced). */
-function useLiveRefresh() {
-  const { logs, connected } = useAgentLogs();
-  const { mutate } = useSWRConfig();
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latest = logs[logs.length - 1];
-
-  useEffect(() => {
-    if (latest?.event !== "pipeline_event" || timer.current) return;
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      mutate(
-        (key) =>
-          typeof key === "string" &&
-          (key === "runs" || key === "errors" || key.startsWith("run:") || key.startsWith("events:")),
-      );
-    }, 400);
-  }, [latest, mutate]);
-
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-  }, []);
-
-  return connected;
-}
 
 function RunsView() {
   const router = useRouter();

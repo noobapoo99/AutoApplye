@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import useSWR from "swr";
 import { ArrowRight, ChevronDown, ExternalLink } from "lucide-react";
 
@@ -188,7 +189,8 @@ export function RunDetail({
   const tone = RUN_STATUS[run.status];
   const params = run.params ?? {};
   const meta = [
-    typeof params.max_jobs === "number" && `up to ${params.max_jobs} job${params.max_jobs === 1 ? "" : "s"}`,
+    typeof params.max_jobs === "number" &&
+      `up to ${params.max_jobs} ${run.kind === "search" ? "listing" : "job"}${params.max_jobs === 1 ? "" : "s"}`,
     typeof params.strategy === "string" && `strategy: ${params.strategy.replace(/_/g, " ")}`,
   ].filter(Boolean);
 
@@ -213,6 +215,25 @@ export function RunDetail({
 
       {run.kind === "search" && <SearchStage run={run} />}
 
+      {run.kind === "search" && run.results.length > 0 && (
+        <p className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-3 text-sm text-zinc-300">
+          <span>
+            {run.results.length} listing{run.results.length === 1 ? "" : "s"} found
+            {[
+              run.result_counts.new && `${run.result_counts.new} to review`,
+              run.result_counts.started && `${run.result_counts.started} started`,
+              run.result_counts.dismissed && `${run.result_counts.dismissed} dismissed`,
+            ]
+              .filter(Boolean)
+              .map((part) => ` · ${part}`)
+              .join("")}
+          </span>
+          <Link href={`/search?run=${run.id}`} className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300">
+            Review listings <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+          </Link>
+        </p>
+      )}
+
       <section>
         <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-500">
           Jobs ({run.jobs.length})
@@ -220,8 +241,10 @@ export function RunDetail({
         {run.jobs.length === 0 ? (
           <p className="rounded-xl border border-dashed border-zinc-800 px-4 py-6 text-center text-sm text-zinc-500">
             {run.search.state === "running"
-              ? "Searching… jobs appear here as each listing is scraped."
-              : "No jobs in this run."}
+              ? "Searching…"
+              : run.result_counts.new
+                ? "No jobs started yet. Pick the listings you want on the Search page."
+                : "No jobs in this run."}
           </p>
         ) : (
           <ul className="space-y-2">

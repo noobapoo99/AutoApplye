@@ -1,12 +1,28 @@
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 
 class SearchJobsRequest(BaseModel):
-    query: str
-    max_jobs: int = 5
+    query: str = Field(min_length=1, max_length=200)
+    # How many listings to show. Cheap now: nothing is scraped until you pick.
+    max_jobs: int = Field(10, ge=1, le=50)
     strategy: str = "keyword_injection"
+
+    @field_validator("query")
+    @classmethod
+    def _strip_query(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("query must not be blank")
+        return value
+
+
+class SearchResultsRequest(BaseModel):
+    """Act on some listings of one search."""
+
+    run_id: str
+    result_ids: list[str] = Field(min_length=1, max_length=100)
 
 
 class ReviewDecisionRequest(BaseModel):

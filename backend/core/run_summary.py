@@ -258,9 +258,11 @@ def run_summary(
     now: datetime,
     labels: Mapping[str, Mapping[str, Any]] | None = None,
     include_jobs: bool = True,
+    result_counts: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Overall state of a run plus a summary of each of its jobs."""
     labels = labels or {}
+    result_counts = dict(result_counts or {})
     by_job: dict[str, list[Any]] = defaultdict(list)
     run_level: list[Any] = []
     for event in events:
@@ -299,6 +301,9 @@ def run_summary(
         status = "running"
     elif has("failed", "stalled", "needs_review", "warning") or search["state"] == "warning":
         status = "attention"
+    elif not jobs and result_counts.get("new"):
+        # Search finished; listings are waiting for the user to pick.
+        status = "awaiting"
     else:
         status = "done"
 
@@ -315,6 +320,7 @@ def run_summary(
         "job_count": len(jobs),
         "job_states": counts,
         "error_count": sum(1 for e in events if _get(e, "status") == FAILED),
+        "result_counts": result_counts,
     }
     if include_jobs:
         summary["jobs"] = jobs

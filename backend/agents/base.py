@@ -19,6 +19,8 @@ class BaseAgent(ABC):
     stage: str = ""
     # False for agents that work on a whole run rather than one job (scout).
     tracks_job: bool = True
+    # False for agents whose output isn't LLM-generated (nothing to fact-check).
+    uses_hallucination_check: bool = True
 
     def __init__(self, llm: Any | None = None, scorer: Any | None = None) -> None:
         self.llm = llm or llm_client
@@ -90,7 +92,10 @@ class BaseAgent(ABC):
             result.setdefault("run_id", payload_dict["run_id"])
 
         try:
-            hallucination_result = await self.scorer.score(result, payload)
+            if not self.uses_hallucination_check:
+                hallucination_result = {"score": None, "max_score": None, "passed": True, "skipped": True}
+            else:
+                hallucination_result = await self.scorer.score(result, payload)
         except Exception as exc:
             logger.warning(
                 "Agent %s hallucination scorer raised an exception: %s — continuing",

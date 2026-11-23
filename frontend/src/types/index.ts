@@ -118,7 +118,7 @@ export type JobRunState =
   | "needs_review"
   | "warning"
   | "applied";
-export type RunStatus = "running" | "failed" | "attention" | "done";
+export type RunStatus = "running" | "failed" | "attention" | "awaiting" | "done";
 
 export interface StageSummary {
   state: StageState;
@@ -159,6 +159,7 @@ export interface RunSummary {
   job_count: number;
   job_states: Partial<Record<JobRunState, number>>;
   error_count: number;
+  result_counts: Partial<Record<SearchResultStatus, number>>;
 }
 
 export interface PipelineEvent {
@@ -178,9 +179,30 @@ export interface PipelineEvent {
   job?: { company_name: string; role_title: string; source_url: string } | null;
 }
 
+export type SearchResultStatus = "new" | "started" | "dismissed";
+
+/** A listing a search found (preview only, nothing scraped yet). */
+export interface SearchResult {
+  id: string;
+  run_id: string;
+  url: string;
+  title: string;
+  role_title: string | null;
+  company_name: string | null;
+  location: string | null;
+  snippet: string | null;
+  rank: number;
+  status: SearchResultStatus;
+  job_id: string | null;
+  /** Run that tracks this listing's job (may be an earlier search). */
+  job_run_id: string | null;
+  created_at: string | null;
+}
+
 export interface RunDetail extends RunSummary {
   jobs: JobRun[];
   run_events: PipelineEvent[];
+  results: SearchResult[];
 }
 
 export interface HealthCheck {

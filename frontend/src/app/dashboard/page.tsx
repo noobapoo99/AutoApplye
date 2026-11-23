@@ -4,12 +4,11 @@ import useSWR from 'swr';
 import { getApplications, getStats, getApplicationDetail } from '@/lib/api';
 import JobCard from '@/components/ui/JobCard';
 import SidePanel from '@/components/ui/SidePanel';
-import SearchModal from '@/components/ui/SearchModal';
+import Link from 'next/link';
 import StatsBar from '@/components/ui/StatsBar';
 
 export default function DashboardPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
 
   const { data: applications, isLoading: appsLoading } = useSWR('applications', getApplications, { refreshInterval: 15000 });
   const { data: stats } = useSWR('stats', getStats, { refreshInterval: 30000 });
@@ -22,12 +21,12 @@ export default function DashboardPage() {
     <div className="bg-zinc-950 min-h-screen text-white flex flex-col">
       <div className="flex justify-between items-center px-6 py-4 border-b border-zinc-800">
         <h1 className="text-xl font-bold">Applied Jobs</h1>
-        <button
-          onClick={() => setSearchOpen(true)}
+        <Link
+          href="/search"
           className="bg-blue-600 hover:bg-blue-500 text-white rounded-lg px-4 py-2 text-sm font-medium transition-colors"
         >
           Search Jobs
-        </button>
+        </Link>
       </div>
 
       <StatsBar stats={stats} />
@@ -53,7 +52,7 @@ export default function DashboardPage() {
             </div>
           ) : (
             <div className="flex items-center justify-center h-48 mt-10">
-              <p className="text-zinc-500">No applications yet. Start a search.</p>
+              <p className="text-zinc-500">No applications yet. <Link href="/search" className="text-sky-400 hover:text-sky-300">Search for jobs</Link> and start the ones you like.</p>
             </div>
           )}
         </div>
@@ -63,11 +62,6 @@ export default function DashboardPage() {
           onClose={() => setSelectedId(null)}
         />
       </div>
-
-      <SearchModal
-        open={searchOpen}
-        onClose={() => setSearchOpen(false)}
-      />
     </div>
   );
 }

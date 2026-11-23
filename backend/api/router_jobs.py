@@ -9,12 +9,13 @@ from sqlalchemy.orm import selectinload
 
 from agents import scout_agent as _scout_agent  # noqa: F401
 from agents.base import AgentFactory
-from api.schemas import ReviewDecisionRequest, SearchJobsRequest
+from api.schemas import ReviewDecisionRequest, SearchJobsRequest, SearchResultsRequest
 from core.config import get_settings
 from core.queue import JD_ENRICHED, JD_RAW, JD_READY, queue_manager
 from core.tracking import FAILED, INFO, MANUAL, SEARCH, record_event, run_id_for_job, start_run
 from core.websocket import event_payload, ws_manager
-from db.models import Application, ApplicationStatus, AsyncSessionLocal
+from db import search_results
+from db.models import Application, ApplicationStatus, AsyncSessionLocal, PipelineRun
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 logger = logging.getLogger(__name__)
@@ -61,7 +62,7 @@ async def search_jobs(
                     "strategy": request.strategy,
                 }
             )
-            jobs_found = len(result.get("discovered_jobs", []))
+            jobs_found = len(result.get("listings", []))
             await ws_manager.broadcast(
                 event_payload(
                     "scout_complete",
@@ -97,6 +98,79 @@ async def search_jobs(
         "status": "started",
         "query": request.query,
     }
+
+
+async def _require_run(run_id: str) -> PipelineRun:
+    async with AsyncSessionLocal() as session:
+        run = await session.get(PipelineRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Search not found")
+    return run
+
+
+@router.post("/results/start")
+async def start_results(
+    request: SearchResultsRequest,
+    background_tasks: BackgroundTasks,
+) -> dict[str, Any]:
+    """
+    Send the chosen listings through the pipeline: scrape each one, then
+    queue it for research. Starting a listing again retries it as the same job.
+    """
+    run = await _require_run(request.run_id)
+    started = await search_results.mark_started(request.run_id, request.result_ids)
+    if not started:
+        raise HTTPException(status_code=409, detail="None of these listings can be started (dismissed or unknown)")
+
+    noun = "listing" if len(started) == 1 else "listings"
+    await record_event(
+        MANUAL,
+        INFO,
+        run_id=request.run_id,
+        message=f"Started the pipeline for {len(started)} {noun}",
+        data={"job_ids": [r["job_id"] for r in started]},
+    )
+
+    async def scrape_and_queue() -> None:
+        try:
+            scout = AgentFactory.create("scout", search_query=run.query, max_jobs=len(started))
+            await scout.start_jobs(request.run_id, started)
+        except Exception as exc:
+            # Per-listing failures are recorded by start_jobs; this is a setup failure.
+            logger.exception("Starting listings for run %s failed", request.run_id)
+            await record_event(
+                MANUAL, FAILED, run_id=request.run_id,
+                message=f"Couldn't start the selected listings: {type(exc).__name__}: {exc}", error=exc,
+            )
+
+    background_tasks.add_task(scrape_and_queue)
+    return {
+        "started": len(started),
+        "skipped": len(request.result_ids) - len(started),
+        "results": started,
+    }
+
+
+@router.post("/results/dismiss")
+async def dismiss_results(request: SearchResultsRequest) -> dict[str, int]:
+    """Hide listings. Dismissed listings are also left out of future searches."""
+    await _require_run(request.run_id)
+    changed = await search_results.set_status(
+        request.run_id, request.result_ids,
+        from_status=search_results.NEW, to_status=search_results.DISMISSED,
+    )
+    return {"dismissed": changed}
+
+
+@router.post("/results/restore")
+async def restore_results(request: SearchResultsRequest) -> dict[str, int]:
+    """Undo a dismissal."""
+    await _require_run(request.run_id)
+    changed = await search_results.set_status(
+        request.run_id, request.result_ids,
+        from_status=search_results.DISMISSED, to_status=search_results.NEW,
+    )
+    return {"restored": changed}
 
 
 @router.post("/review/{job_id}")

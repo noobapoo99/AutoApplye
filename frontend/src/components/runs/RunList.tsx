@@ -7,7 +7,11 @@ import { EventTimeline } from "./EventTimeline";
 import { JOB_STATE, Pill, RUN_STATUS, STAGE_LABEL, fullTime, jobLabel, timeAgo } from "./runStyles";
 
 function stateSummary(run: RunSummary): string {
-  if (run.job_count === 0) return run.search.state === "running" ? "Searching…" : "No jobs";
+  if (run.job_count === 0) {
+    if (run.search.state === "running") return "Searching…";
+    const toReview = run.result_counts?.new ?? 0;
+    return toReview ? `${toReview} listing${toReview === 1 ? "" : "s"} to review` : "No jobs";
+  }
   const parts = (["failed", "stalled", "needs_review", "running", "waiting", "applied"] as const)
     .filter((s) => run.job_states[s])
     .map((s) => `${run.job_states[s]} ${JOB_STATE[s].label.toLowerCase()}`);
