@@ -15,6 +15,7 @@ from api.serializers import (
 from core.config import get_settings
 from core.queue import JD_ENRICHED, queue_manager
 from core.resume_store import DATA_DIR
+from core.tracking import INFO, MANUAL, record_event, run_id_for_job
 from db.models import Application, ApplicationStatus, AsyncSessionLocal, Job, ResumeVersion
 
 router = APIRouter(prefix="/api", tags=["applications"])
@@ -171,7 +172,9 @@ async def rerun_pipeline(application_id: str) -> dict[str, str]:
         if application.job:
             application.job.status = ApplicationStatus.resume_editing
 
+        run_id = await run_id_for_job(application.job_id, manual_action="Manual re-run")
         message = {
+            "run_id": run_id,
             "job_id": application.job_id,
             "company_name": application.company_name,
             "role_title": application.role_title,
@@ -182,5 +185,8 @@ async def rerun_pipeline(application_id: str) -> dict[str, str]:
         await session.commit()
 
     await queue_manager.publish(JD_ENRICHED, message, "jd.enriched.manual_rerun")
+    await record_event(
+        MANUAL, INFO, run_id=run_id, job_id=message["job_id"], message="Re-run requested: sent back to Resume",
+    )
 
     return {"status": "queued"}

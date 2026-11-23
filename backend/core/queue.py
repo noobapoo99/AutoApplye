@@ -161,7 +161,25 @@ class QueueManager:
             except Exception as exc:
                 logger.exception("Handler failed for queue %s", queue_key)
                 await message.ack()
-                await self.publish_to_dlq(queue_key, payload, f"handler_error: {exc}")
+                dlq_key = self._resolve_dlq_key(queue_key)
+                try:
+                    await self.publish_to_dlq(queue_key, payload, f"handler_error: {exc}")
+                    outcome = f"Moved message from {queue_key} to dead-letter queue {dlq_key}"
+                except Exception as dlq_exc:
+                    logger.exception("Failed to dead-letter message from %s", queue_key)
+                    outcome = f"Message from {queue_key} was dropped: dead-lettering failed ({dlq_exc})"
+
+                from core.tracking import QUEUE, WARNING, record_event
+
+                payload_dict = payload if isinstance(payload, dict) else {}
+                await record_event(
+                    QUEUE,
+                    WARNING,
+                    run_id=payload_dict.get("run_id"),
+                    job_id=payload_dict.get("job_id"),
+                    message=outcome,
+                    data={"queue": queue_key, "dead_letter_queue": dlq_key, "reason": str(exc)[:500]},
+                )
 
         return await queue.consume(_callback)
 

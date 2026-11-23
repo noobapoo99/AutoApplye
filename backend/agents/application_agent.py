@@ -9,6 +9,7 @@ from playwright.async_api import Page, async_playwright
 
 from agents.base import AgentFactory, BaseAgent
 from core.redis_client import acquire_lock, application_limiter, release_lock
+from core.tracking import APPLY, StageTracker
 from core.websocket import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -338,6 +339,15 @@ def detect_ats(url: str) -> BaseApplicationTemplate:
 @AgentFactory.register("application")
 class ApplicationAgent(BaseAgent):
     agent_name = "application"
+    stage = APPLY
+
+    def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
+        details = {"apply_url": result.get("apply_url"), "form_fill_result": result.get("form_fill_result")}
+        if result.get("success"):
+            tracker.succeed(f"Applied via {result.get('apply_url') or 'apply page'}", **details)
+        else:
+            error = str(result.get("error") or "unknown reason")
+            tracker.fail(f"Application not submitted: {error}", error=error, **details)
 
     def __init__(
         self,

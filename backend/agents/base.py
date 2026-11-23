@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Protocol, runtime_checkable
 
 from core.llm import hallucination_scorer, llm_client
+from core.tracking import StageTracker, track_stage
 from core.websocket import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -14,6 +15,10 @@ logger = logging.getLogger(__name__)
 
 class BaseAgent(ABC):
     agent_name: str = "base"
+    # Pipeline stage shown on the Runs page (see core.tracking).
+    stage: str = ""
+    # False for agents that work on a whole run rather than one job (scout).
+    tracks_job: bool = True
 
     def __init__(self, llm: Any | None = None, scorer: Any | None = None) -> None:
         self.llm = llm or llm_client
@@ -35,25 +40,54 @@ class BaseAgent(ABC):
         raise NotImplementedError
 
     async def run(self, payload: Any) -> dict[str, Any]:
+        """
+        Validate, process, score and emit — recorded as one tracked stage so the
+        Runs page shows when it started, how it ended and, on failure, why.
+        """
+        payload_dict = payload if isinstance(payload, dict) else {}
+        run_id = payload_dict.get("run_id")
+        job_id = payload_dict.get("job_id") if self.tracks_job else None
+
+        async with track_stage(
+            self.stage or self.agent_name,
+            run_id=run_id,
+            job_id=job_id,
+            message=self.describe_start(payload_dict),
+            input=payload_dict,
+        ) as tracker:
+            return await self._run_tracked(payload, payload_dict, tracker)
+
+    async def _run_tracked(
+        self,
+        payload: Any,
+        payload_dict: dict[str, Any],
+        tracker: StageTracker,
+    ) -> dict[str, Any]:
         if not self.validate_input(payload):
             await ws_manager.publish_event(
                 "agent_error",
                 agent=self.agent_name,
                 error="Invalid payload"
             )
-            raise ValueError(f"Invalid payload for agent '{self.agent_name}'")
+            raise ValueError(
+                f"Invalid payload for agent '{self.agent_name}' "
+                f"(received keys: {sorted(payload_dict)})"
+            )
 
         await ws_manager.publish_event(
             "agent_started",
             agent=self.agent_name,
             payload_summary={
-                "job_id": payload.get("job_id"),
-                "company": payload.get("company_name"),
-                "role": payload.get("role_title")
+                "job_id": payload_dict.get("job_id"),
+                "company": payload_dict.get("company_name"),
+                "role": payload_dict.get("role_title")
             }
         )
 
         result = await self.process(payload)
+        # Carry the run id downstream so the next stage joins the same run.
+        if payload_dict.get("run_id"):
+            result.setdefault("run_id", payload_dict["run_id"])
 
         try:
             hallucination_result = await self.scorer.score(result, payload)
@@ -92,7 +126,15 @@ class BaseAgent(ABC):
                     )
 
         await self.emit_result(result, payload)
-        
+
+        tracker.data["hallucination"] = {
+            "score": score,
+            "max_score": max_score,
+            "passed": passed,
+            "error": hallucination_result.get("error"),
+        }
+        self.summarize(result, tracker)
+
         await ws_manager.publish_event(
             "agent_completed",
             agent=self.agent_name,
@@ -102,6 +144,23 @@ class BaseAgent(ABC):
         )
         logger.info("Agent %s completed", self.agent_name)
         return result
+
+    def describe_start(self, payload: dict[str, Any]) -> str:
+        """Message for the stage's "started" event."""
+        company, role = payload.get("company_name"), payload.get("role_title")
+        if company or role:
+            return f"{self.agent_name}: {role or '?'} at {company or '?'}"
+        return f"{self.agent_name} started"
+
+    def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
+        """Set the stage outcome from the agent's result. Override per agent."""
+        if result.get("needs_human_review"):
+            tracker.warn(
+                str(result.get("flag_reason") or "Flagged for human review"),
+                needs_human_review=True,
+            )
+        else:
+            tracker.succeed(f"{self.agent_name} finished")
 
 
 @runtime_checkable

@@ -15,6 +15,7 @@ from core.config import get_settings
 from core.queue import JD_FLAGGED, JD_READY, queue_manager
 from core.resume_store import DATA_DIR
 from core.resume_store import get_resume_text as _get_resume_text
+from core.tracking import RESUME, StageTracker
 from core.websocket import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,26 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
 @AgentFactory.register("resume")
 class ResumeEditorAgent(BaseAgent):
     agent_name = "resume_editor"
+    stage = RESUME
+
+    def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
+        before, after = result.get("match_score_before"), result.get("match_score_after")
+        scores = (
+            f"match {before:.2f} → {after:.2f}"
+            if isinstance(before, (int, float)) and isinstance(after, (int, float))
+            else "match score unavailable"
+        )
+        details = {
+            "match_score_before": before,
+            "match_score_after": after,
+            "strategy": result.get("strategy_used"),
+            "gap_skills": result.get("gap_skills"),
+            "edited_filename": result.get("edited_filename"),
+        }
+        if result.get("needs_human_review"):
+            tracker.warn(f"Needs review ({scores}): {result.get('flag_reason') or ''}".strip(), **details)
+        else:
+            tracker.succeed(f"Resume tailored ({scores})", **details)
 
     def __init__(
         self,

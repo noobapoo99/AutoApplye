@@ -51,6 +51,16 @@ class ConnectionManager:
         except Exception as exc:
             logger.error("Failed to publish event to Redis: %s", exc)
 
+        if event_type == "agent_progress" and kwargs.get("message"):
+            # Also keep progress steps on the run timeline (Runs page).
+            from core.tracking import record_progress
+
+            await record_progress(
+                str(kwargs["message"]),
+                step=kwargs.get("step"),
+                total_steps=kwargs.get("total_steps"),
+            )
+
 
 ws_manager = ConnectionManager()
 

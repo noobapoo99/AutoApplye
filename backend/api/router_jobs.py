@@ -12,6 +12,7 @@ from agents.base import AgentFactory
 from api.schemas import ReviewDecisionRequest, SearchJobsRequest
 from core.config import get_settings
 from core.queue import JD_ENRICHED, JD_RAW, JD_READY, queue_manager
+from core.tracking import FAILED, INFO, MANUAL, SEARCH, record_event, run_id_for_job, start_run
 from core.websocket import event_payload, ws_manager
 from db.models import Application, ApplicationStatus, AsyncSessionLocal
 
@@ -25,8 +26,16 @@ async def search_jobs(
     background_tasks: BackgroundTasks,
 ) -> dict[str, Any]:
     pipeline_id = str(uuid4())
+    # The pipeline id doubles as the run id on the Runs page.
+    await start_run(
+        pipeline_id,
+        kind="search",
+        query=request.query,
+        params={"max_jobs": request.max_jobs, "strategy": request.strategy},
+    )
 
     async def run_pipeline() -> None:
+        agent_started = False
         await ws_manager.broadcast(
             event_payload(
                 "pipeline_started",
@@ -43,10 +52,12 @@ async def search_jobs(
                 search_query=request.query,
                 max_jobs=request.max_jobs,
             )
+            agent_started = True
             result = await scout.run(
                 {
                     "search_query": request.query,
                     "job_id": pipeline_id,
+                    "run_id": pipeline_id,
                     "strategy": request.strategy,
                 }
             )
@@ -63,6 +74,12 @@ async def search_jobs(
             )
         except Exception as exc:
             logger.exception("Pipeline %s failed", pipeline_id)
+            if not agent_started:
+                # scout.run records its own failures; this covers setup errors.
+                await record_event(
+                    SEARCH, FAILED, run_id=pipeline_id,
+                    message=f"Search could not start: {type(exc).__name__}: {exc}", error=exc,
+                )
             await ws_manager.broadcast(
                 event_payload(
                     "pipeline_error",
@@ -103,6 +120,8 @@ async def review_application(
         if application is None:
             raise HTTPException(status_code=404, detail="Application not found")
 
+        run_id = await run_id_for_job(job_id, manual_action=f"Manual review: {request.decision}")
+
         if request.decision == "proceed":
             # Collected here and sent after commit so workers never see stale status.
             pending_publish: tuple[str, dict[str, Any], str] | None = None
@@ -119,6 +138,7 @@ async def review_application(
                     JD_RAW, 
                     {
                         "job_id": job_id,
+                        "run_id": run_id,
                         "company_name": application.company_name,
                         "role_title": application.role_title,
                         "raw_text": application.job.raw_text if application.job else ""
@@ -134,6 +154,7 @@ async def review_application(
                     JD_ENRICHED,
                     {
                         "job_id": job_id,
+                        "run_id": run_id,
                         "company_name": application.company_name,
                         "role_title": application.role_title,
                         "raw_text": application.job.raw_text if application.job else "",
@@ -154,6 +175,7 @@ async def review_application(
                     JD_READY,
                     {
                         "job_id": application.job_id,
+                        "run_id": run_id,
                         "company_name": application.company_name,
                         "role_title": application.role_title,
                         "external_apply_url": apply_url,
@@ -168,6 +190,13 @@ async def review_application(
             await session.commit()
             if pending_publish is not None:
                 await queue_manager.publish(*pending_publish)
+            await record_event(
+                MANUAL,
+                INFO,
+                run_id=run_id,
+                job_id=job_id,
+                message=f"Apply Anyway: sent to {application.status.value.replace('_', ' ')}",
+            )
 
             event_type = "human_approved" if application.status == ApplicationStatus.applying else "pipeline_triggered_manual"
             await ws_manager.broadcast(
@@ -181,6 +210,7 @@ async def review_application(
         else:
             application.status = ApplicationStatus.withdrawn
             await session.commit()
+            await record_event(MANUAL, INFO, run_id=run_id, job_id=job_id, message="Skipped by reviewer")
             await ws_manager.broadcast(
                 event_payload(
                     "human_skipped",

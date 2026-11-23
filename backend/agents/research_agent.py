@@ -14,6 +14,7 @@ from core.config import get_settings
 from core.llm import llm_client, with_exponential_backoff
 from core.queue import JD_ENRICHED, queue_manager
 from core.redis_client import cache_get, cache_set, make_cache_key
+from core.tracking import RESEARCH, StageTracker
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -201,6 +202,18 @@ class ResearcherFactory:
 @AgentFactory.register("research")
 class CompanyResearchAgent(BaseAgent):
     agent_name = "company_research"
+    stage = RESEARCH
+
+    def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
+        if result.get("needs_human_review"):
+            super().summarize(result, tracker)
+            return
+        tracker.succeed(
+            f"Researched {result.get('company_name') or 'company'}",
+            recommendation=result.get("recommendation") or None,
+            salary_range=result.get("salary_range") or None,
+            red_flags=result.get("red_flags") or None,
+        )
 
     def validate_input(self, payload: Any) -> bool:
         if not isinstance(payload, dict):

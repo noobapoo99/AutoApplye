@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { triggerJobSearch, getResumeStatus } from '@/lib/api';
 import { Loader2, AlertTriangle } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 
 interface SearchModalProps {
   open: boolean;
@@ -17,6 +18,7 @@ export default function SearchModal({ open, onClose }: SearchModalProps) {
   const [loading, setLoading] = useState(false);
   const [showToast, setShowToast] = useState(false);
   const [hasResume, setHasResume] = useState<boolean | null>(null);
+  const router = useRouter();
 
   // Check resume status when modal opens
   useEffect(() => {
@@ -30,10 +32,12 @@ export default function SearchModal({ open, onClose }: SearchModalProps) {
   const handleSubmit = async () => {
     setLoading(true);
     try {
-      await triggerJobSearch(query, maxJobs, strategy);
+      const { pipeline_id } = await triggerJobSearch(query, maxJobs, strategy);
       setShowToast(true);
       setTimeout(() => setShowToast(false), 2500);
       onClose();
+      // Follow the new search live on the Runs page.
+      router.push(`/runs?run=${pipeline_id}`);
       setQuery('');
       setMaxJobs(5);
       setStrategy('keyword_injection');

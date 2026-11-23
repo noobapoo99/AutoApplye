@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import JSON, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -298,6 +298,63 @@ class EmailThread(Base):
     application: Mapped[Application] = relationship(back_populates="email_threads")
 
 
+class PipelineRun(Base):
+    """One pipeline run: a job search, or a manual action on an existing job."""
+
+    __tablename__ = "pipeline_runs"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+    kind: Mapped[str] = mapped_column(String(32), default="search", nullable=False)
+    query: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    params: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+        index=True,
+    )
+
+
+class PipelineEvent(Base):
+    """
+    One step of a pipeline: a stage starting, finishing, failing or warning.
+
+    Not foreign-keyed to runs/jobs on purpose: failures are recorded even when
+    the job row was never written (e.g. a scrape that crashed).
+    """
+
+    __tablename__ = "pipeline_events"
+    __table_args__ = (
+        Index("ix_pipeline_events_run_created", "run_id", "created_at"),
+        Index("ix_pipeline_events_job_created", "job_id", "created_at"),
+        Index("ix_pipeline_events_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    error_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    traceback: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    data: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+
 async def get_db() -> AsyncIterator[AsyncSession]:
     async with AsyncSessionLocal() as session:
         yield session
@@ -316,6 +373,8 @@ __all__ = [
     "CompanyResearch",
     "EmailThread",
     "Job",
+    "PipelineEvent",
+    "PipelineRun",
     "ResumeVersion",
     "get_db",
     "init_db",

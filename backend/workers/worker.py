@@ -19,7 +19,9 @@ import agents.research_agent  # noqa: F401
 import agents.resume_agent  # noqa: F401
 import agents.scout_agent  # noqa: F401
 from agents.base import AgentFactory
+from core.health import heartbeat_loop
 from core.queue import JD_ENRICHED, JD_RAW, JD_READY, queue_manager
+from core.tracking import FAILED, INFO, WORKER, record_event
 
 logger = structlog.get_logger()
 WORKER_TYPE = os.environ.get("WORKER_TYPE", "research")
@@ -36,6 +38,7 @@ async def run_queue_worker():
     await queue_manager.connect()
     agent = AgentFactory.create(WORKER_TYPE)
     logger.info("Worker started", type=WORKER_TYPE, queue=queue_key)
+    await record_event(WORKER, INFO, message=f"{WORKER_TYPE} worker started, consuming {queue_key}")
 
     async def handle(payload: dict):
         await agent.run(payload)
@@ -76,6 +79,7 @@ async def run_gmail_worker():
                     applied_at = app.applied_at or app.last_updated
                     try:
                         await agent.run({
+                            "job_id": app.job_id,  # links Gmail checks to the job's timeline
                             "application_id": app.id,
                             "company_name": app.company_name,
                             "role_title": app.role_title,
@@ -85,13 +89,33 @@ async def run_gmail_worker():
                         logger.error("Gmail agent error", app_id=app.id, error=str(e))
         except Exception as e:
             logger.error("Gmail poll error", error=str(e))
+            await record_event(WORKER, FAILED, message=f"Gmail poll failed: {e}", error=e, data={"worker": "gmail"})
 
         await asyncio.sleep(1800)  # 30 minutes
 
-if __name__ == "__main__":
-    if WORKER_TYPE == "gmail":
-        asyncio.run(run_gmail_worker())
-    elif WORKER_TYPE in QUEUE_MAP:
-        asyncio.run(run_queue_worker())
-    else:
+async def main() -> None:
+    """Run the worker with a heartbeat; record a crash so it shows on the Runs page."""
+    if WORKER_TYPE != "gmail" and WORKER_TYPE not in QUEUE_MAP:
         raise ValueError(f"Unknown WORKER_TYPE: {WORKER_TYPE}")
+
+    heartbeat = asyncio.create_task(heartbeat_loop(WORKER_TYPE))
+    try:
+        if WORKER_TYPE == "gmail":
+            await run_gmail_worker()
+        else:
+            await run_queue_worker()
+    except Exception as exc:
+        await record_event(
+            WORKER,
+            FAILED,
+            message=f"{WORKER_TYPE} worker crashed: {type(exc).__name__}: {exc}",
+            error=exc,
+            data={"worker": WORKER_TYPE},
+        )
+        raise
+    finally:
+        heartbeat.cancel()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

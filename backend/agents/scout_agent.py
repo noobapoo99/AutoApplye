@@ -20,6 +20,7 @@ from core.config import get_settings
 from core.llm import with_exponential_backoff
 from core.queue import JD_RAW, queue_manager
 from core.redis_client import cache_get, cache_set, make_cache_key
+from core.tracking import FAILED, RESEARCH, SCRAPE, SEARCH, StageTracker, record_event, track_stage
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -41,6 +42,8 @@ STRUCTURED_SCHEMA_DEFAULTS = {
 @AgentFactory.register("scout")
 class JDScoutAgent(BaseAgent):
     agent_name = "jd_scout"
+    stage = SEARCH
+    tracks_job = False  # the search belongs to the run; each scraped job is tracked separately
 
     def __init__(
         self,
@@ -52,14 +55,36 @@ class JDScoutAgent(BaseAgent):
         super().__init__(llm=llm, scorer=scorer)
         self.search_query = search_query
         self.max_jobs = max_jobs
+        self._run_id: str | None = None
 
     def validate_input(self, payload: Any) -> bool:
         if isinstance(payload, dict) and payload.get("search_query"):
             return True
         return bool(self.search_query)
 
+    def describe_start(self, payload: dict[str, Any]) -> str:
+        query = payload.get("search_query") or self.search_query or "?"
+        return f"Searching for \"{query}\" (up to {self.max_jobs} jobs)"
+
+    def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
+        found = int(result.get("total_found") or 0)
+        attempted = min(found, self.max_jobs)
+        scraped = len(result.get("discovered_jobs") or [])
+        not_queued = int(result.get("handoff_failures") or 0)
+        details = {"listings_found": found, "attempted": attempted, "scraped": scraped}
+        if found == 0:
+            tracker.warn(f"No job listings found for \"{result.get('query')}\"", **details)
+        elif scraped < attempted:
+            tracker.warn(f"Scraped {scraped} of {attempted} listings — see the failed jobs below", **details)
+        elif not_queued:
+            noun = "job" if scraped == 1 else "jobs"
+            tracker.warn(f"{not_queued} of {scraped} {noun} couldn't be queued for research", **details)
+        else:
+            tracker.succeed(f"Found {found} listings, scraped {scraped}", **details)
+
     async def process(self, payload: Any) -> dict[str, Any]:
         query = self._resolve_query(payload)
+        self._run_id = payload.get("run_id") if isinstance(payload, dict) else None
         urls = await self._search_jobs(query)
         total_found = len(urls)
 
@@ -81,14 +106,33 @@ class JDScoutAgent(BaseAgent):
         original_payload: Any,
     ) -> None:
         from db.persistence import upsert_job
+
+        run_id = original_payload.get("run_id") if isinstance(original_payload, dict) else None
+        handoff_failures = 0
         for job_payload in result.get("discovered_jobs", []):
+            if run_id:
+                job_payload["run_id"] = run_id
             # Persist job to DB first so it appears on frontend
             try:
                 await upsert_job(job_payload)
             except Exception as exc:
                 logger.exception("Failed to persist job %s to DB: %s", job_payload.get("job_id"), exc)
-            # Then publish to research queue
-            await queue_manager.publish(JD_RAW, job_payload, "jd.raw.new")
+            # Then publish to research queue. One job failing to queue
+            # shouldn't stop the others; record it on that job instead.
+            try:
+                await queue_manager.publish(JD_RAW, job_payload, "jd.raw.new")
+            except Exception as exc:
+                handoff_failures += 1
+                logger.exception("Failed to queue job %s for research", job_payload.get("job_id"))
+                await record_event(
+                    RESEARCH,
+                    FAILED,
+                    run_id=run_id,
+                    job_id=job_payload.get("job_id"),
+                    message=f"Couldn't queue for Research: {type(exc).__name__}: {exc}",
+                    error=exc,
+                )
+        result["handoff_failures"] = handoff_failures
 
     @with_exponential_backoff()
     async def _search_jobs(self, query: str) -> list[str]:
@@ -113,6 +157,36 @@ class JDScoutAgent(BaseAgent):
         return urls
 
     async def _scrape_job(self, url: str) -> dict[str, Any] | None:
+        """Scrape one listing as a tracked stage. Returns None if it failed."""
+        job_id = str(uuid4())
+        try:
+            async with track_stage(
+                SCRAPE,
+                run_id=self._run_id,
+                job_id=job_id,
+                message=f"Scraping {url}",
+                input={"url": url},
+            ) as tracker:
+                job = await self._scrape_job_untracked(url, job_id)
+                details = {
+                    "url": url,
+                    "company_name": job.get("company_name") or None,
+                    "role_title": job.get("role_title") or None,
+                }
+                label = f"{job.get('role_title') or 'Unknown role'} at {job.get('company_name') or 'unknown company'}"
+                if job.get("structured_extraction_error"):
+                    tracker.warn(
+                        f"Scraped {label}, but details extraction failed: {job['structured_extraction_error']}",
+                        **details,
+                    )
+                else:
+                    tracker.succeed(f"Scraped {label}", **details)
+                return job
+        except Exception:
+            # Already recorded (with traceback) by track_stage.
+            return None
+
+    async def _scrape_job_untracked(self, url: str, job_id: str) -> dict[str, Any]:
         browser = None
         page = None
         screenshot_path = SCREENSHOT_DIR / f"{uuid4()}.png"
@@ -130,7 +204,7 @@ class JDScoutAgent(BaseAgent):
                 external_apply_url = await self._find_apply_url(page)
         except Exception:
             logger.exception("Failed to scrape job from %s", url)
-            return None
+            raise
         finally:
             if page is not None:
                 try:
@@ -150,7 +224,7 @@ class JDScoutAgent(BaseAgent):
 
             structured_error = structured.pop("structured_extraction_error", None)
             result = {
-                "job_id": str(uuid4()),
+                "job_id": job_id,
                 "source_url": url,
                 "raw_text": combined_text[:5000],
                 "screenshot_path": str(screenshot_path),
@@ -163,7 +237,7 @@ class JDScoutAgent(BaseAgent):
             return result
         except Exception:
             logger.exception("Failed post-processing scraped job from %s", url)
-            return None
+            raise
 
     async def _find_apply_url(self, page: Page) -> str | None:
         anchors = await page.eval_on_selector_all(

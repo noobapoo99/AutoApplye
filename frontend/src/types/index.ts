@@ -102,3 +102,97 @@ export interface UserProfile {
   linkedin_url: string;
   github_url?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Run tracking (Runs page)
+// ---------------------------------------------------------------------------
+
+export type StageName = "search" | "scrape" | "research" | "resume" | "apply";
+export type StageState = "pending" | "running" | "done" | "warning" | "failed";
+export type JobRunState =
+  | "pending"
+  | "running"
+  | "waiting"
+  | "stalled"
+  | "failed"
+  | "needs_review"
+  | "warning"
+  | "applied";
+export type RunStatus = "running" | "failed" | "attention" | "done";
+
+export interface StageSummary {
+  state: StageState;
+  message?: string;
+  error?: string | null;
+  hint?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  duration_ms?: number | null;
+  event_id?: string;
+  progress?: string;
+  progress_data?: { step?: number; total_steps?: number } | null;
+}
+
+export interface JobRun {
+  job_id: string;
+  company_name: string | null;
+  role_title: string | null;
+  source_url: string | null;
+  state: JobRunState;
+  detail: string;
+  hint: string | null;
+  current_stage: StageName | null;
+  waiting_for_worker: string | null;
+  updated_at: string | null;
+  stages: Record<"scrape" | "research" | "resume" | "apply", StageSummary>;
+}
+
+export interface RunSummary {
+  id: string;
+  kind: "search" | "manual" | string;
+  query: string | null;
+  params: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+  status: RunStatus;
+  search: StageSummary;
+  job_count: number;
+  job_states: Partial<Record<JobRunState, number>>;
+  error_count: number;
+}
+
+export interface PipelineEvent {
+  id: string;
+  run_id: string | null;
+  job_id: string | null;
+  stage: string;
+  status: "started" | "succeeded" | "failed" | "warning" | "info";
+  message: string;
+  error: string | null;
+  error_type?: string | null;
+  traceback?: string | null;
+  data?: Record<string, unknown> | null;
+  hint?: string | null;
+  duration_ms: number | null;
+  created_at: string;
+  job?: { company_name: string; role_title: string; source_url: string } | null;
+}
+
+export interface RunDetail extends RunSummary {
+  jobs: JobRun[];
+  run_events: PipelineEvent[];
+}
+
+export interface HealthCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+  last_seen?: string | null;
+}
+
+export interface SystemHealth {
+  ok: boolean;
+  checked_at: string;
+  services: HealthCheck[];
+  workers: HealthCheck[];
+}

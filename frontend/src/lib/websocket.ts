@@ -102,15 +102,19 @@ export function useAgentLogs() {
           setLogs((current) => [...current, parsed].slice(-MAX_LOGS));
 
           // Route to debug drawer
+          const isPipelineEvent = parsed.event === "pipeline_event";
           const isError =
             parsed.event === "pipeline_error" ||
             parsed.event?.includes("error") ||
-            parsed.event?.includes("fail");
+            parsed.event?.includes("fail") ||
+            (isPipelineEvent && parsed.status === "failed");
 
           addEntry({
             type: "websocket",
-            level: isError ? "error" : "info",
-            label: `WS: ${parsed.event}`,
+            level: isError ? "error" : isPipelineEvent && parsed.status === "warning" ? "warn" : "info",
+            label: isPipelineEvent
+              ? `${String(parsed.stage)} ${String(parsed.status)}: ${String(parsed.message ?? "")}`.slice(0, 140)
+              : `WS: ${parsed.event}`,
             detail: parsed.error
               ? `Error: ${parsed.error}`
               : parsed.query

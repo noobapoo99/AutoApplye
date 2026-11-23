@@ -8,6 +8,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 from agents.base import AgentFactory, BaseAgent
+from core.tracking import GMAIL
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ EMAIL_CLASSIFICATIONS = [
 @AgentFactory.register("gmail")
 class GmailTrackerAgent(BaseAgent):
     agent_name = "gmail_tracker"
+    stage = GMAIL
 
     def __init__(
         self,

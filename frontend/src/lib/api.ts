@@ -1,6 +1,17 @@
 import axios from "axios";
 
-import type { Application, EmailThread, FlaggedJob, ResumeStatus, Stats, UserProfile } from "@/types";
+import type {
+  Application,
+  EmailThread,
+  FlaggedJob,
+  PipelineEvent,
+  ResumeStatus,
+  RunDetail,
+  RunSummary,
+  Stats,
+  SystemHealth,
+  UserProfile,
+} from "@/types";
 
 // Exported so the debug interceptor can hook this instance: interceptors
 // registered on the global `axios` object do not apply to created instances.
@@ -135,3 +146,35 @@ export async function rerunApplicationPipeline(
   await api.post(`/api/applications/${applicationId}/rerun`);
 }
 
+
+
+// ---------------------------------------------------------------------------
+// Run tracking
+// ---------------------------------------------------------------------------
+
+export async function getRuns(limit = 30): Promise<RunSummary[]> {
+  const { data } = await api.get<RunSummary[]>("/api/runs", { params: { limit } });
+  return data;
+}
+
+export async function getRun(runId: string): Promise<RunDetail> {
+  const { data } = await api.get<RunDetail>(`/api/runs/${runId}`);
+  return data;
+}
+
+export async function getEvents(params: {
+  run_id?: string;
+  job_id?: string;
+  status?: string;
+  stage?: string;
+  limit?: number;
+  order?: "asc" | "desc";
+}): Promise<PipelineEvent[]> {
+  const { data } = await api.get<PipelineEvent[]>("/api/events", { params });
+  return data;
+}
+
+export async function getSystemHealth(): Promise<SystemHealth> {
+  const { data } = await api.get<SystemHealth>("/api/system/health");
+  return data;
+}
