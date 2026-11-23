@@ -1,9 +1,7 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
-from db.models import Application
-from db.models import EmailThread
-from db.models import ApplicationStatus
+from db.models import Application, ApplicationStatus, EmailThread
 
 
 def serialize_application_summary(application: Application) -> dict[str, Any]:
@@ -22,7 +20,7 @@ def serialize_application_summary(application: Application) -> dict[str, Any]:
 def serialize_application_detail(application: Application) -> dict[str, Any]:
     email_threads = sorted(
         application.email_threads,
-        key=lambda thread: thread.received_at or datetime.min.replace(tzinfo=timezone.utc),
+        key=lambda thread: thread.received_at or datetime.min.replace(tzinfo=UTC),
         reverse=True,
     )
     return {
@@ -62,8 +60,8 @@ def serialize_datetime(value: datetime | None) -> str | None:
     if value is None:
         return None
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc).isoformat()
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat()
 
 
 def serialize_status(value: ApplicationStatus | str | None) -> str:

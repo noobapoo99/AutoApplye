@@ -9,10 +9,10 @@ from sqlalchemy.orm import selectinload
 
 from agents import scout_agent as _scout_agent  # noqa: F401
 from agents.base import AgentFactory
-from api.schemas import SearchJobsRequest, ReviewDecisionRequest
-from core.queue import JD_RAW, JD_ENRICHED, JD_READY, queue_manager
-from core.websocket import ws_manager, event_payload
+from api.schemas import ReviewDecisionRequest, SearchJobsRequest
 from core.config import get_settings
+from core.queue import JD_ENRICHED, JD_RAW, JD_READY, queue_manager
+from core.websocket import event_payload, ws_manager
 from db.models import Application, ApplicationStatus, AsyncSessionLocal
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -87,12 +87,7 @@ async def review_application(
     job_id: str,
     request: ReviewDecisionRequest,
 ) -> dict[str, Any]:
-    # Note: prefix is /api/jobs, so this is /api/jobs/review/{job_id}
-    # Original was /api/review/{job_id}. I'll adjust the prefix or the route to match original URL.
-    # Actually original was /api/review/{job_id}. 
-    # Let's use APIRouter(prefix="/api", tags=["jobs/review"]) and then @router.post("/review/{job_id}")
-    # but the job search was /api/jobs/search. 
-    # Let's just define them carefully in main.py.
+    # Served at /api/jobs/review/{job_id} (router prefix is /api/jobs).
     if job_id != request.job_id:
         raise HTTPException(status_code=400, detail="Path job_id must match body.job_id")
 
@@ -109,6 +104,8 @@ async def review_application(
             raise HTTPException(status_code=404, detail="Application not found")
 
         if request.decision == "proceed":
+            # Collected here and sent after commit so workers never see stale status.
+            pending_publish: tuple[str, dict[str, Any], str] | None = None
             # Intelligent Routing: If we lack the apply URL or resume, 
             # go back to research or resume edit instead of erroring with 409.
             
@@ -118,7 +115,7 @@ async def review_application(
             # 1. If no apply URL, we definitely need research
             if not apply_url:
                 logger.info("Apply Anyway: Missing URL for %s, routing to RESEARCH", job_id)
-                await queue_manager.publish(
+                pending_publish = (
                     JD_RAW, 
                     {
                         "job_id": job_id,
@@ -133,7 +130,7 @@ async def review_application(
             # 2. If we have URL but no edited resume, we need resume phase
             elif not resume_version or not resume_version.edited_filename:
                 logger.info("Apply Anyway: Missing Resume for %s, routing to RESUME", job_id)
-                await queue_manager.publish(
+                pending_publish = (
                     JD_ENRICHED,
                     {
                         "job_id": job_id,
@@ -153,7 +150,7 @@ async def review_application(
                 if not resume_dir.is_absolute():
                     resume_dir = Path(__file__).resolve().parent.parent / settings.RESUME_DIR
                 resume_path = str(resume_dir / resume_version.edited_filename)
-                await queue_manager.publish(
+                pending_publish = (
                     JD_READY,
                     {
                         "job_id": application.job_id,
@@ -169,7 +166,9 @@ async def review_application(
                 application.status = ApplicationStatus.applying
 
             await session.commit()
-            
+            if pending_publish is not None:
+                await queue_manager.publish(*pending_publish)
+
             event_type = "human_approved" if application.status == ApplicationStatus.applying else "pipeline_triggered_manual"
             await ws_manager.broadcast(
                 event_payload(

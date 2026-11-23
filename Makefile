@@ -15,7 +15,7 @@ help:
 	@echo ""
 
 install:
-	cd backend && ../venv/bin/pip install -r requirements.txt
+	cd backend && ../venv/bin/pip install -r requirements-dev.txt
 	cd backend && ../venv/bin/playwright install chromium
 	cd frontend && npm install
 

@@ -1,5 +1,6 @@
+
 import pytest
-from unittest.mock import AsyncMock
+
 
 @pytest.fixture
 def mock_settings():
@@ -30,7 +31,6 @@ def mock_settings():
 @pytest.fixture
 def mock_redis():
     store = {}
-    expiries = {}
 
     class FakeRedis:
         async def get(self, key):

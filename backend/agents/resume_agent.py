@@ -1,23 +1,21 @@
 from __future__ import annotations
 
-import os, asyncio
+import asyncio
 import json
 import logging
-from pathlib import Path
 import re
+from pathlib import Path
 from typing import Any
 
-from docx import Document
 import numpy as np
+from docx import Document
 
-from agents.base import AgentFactory
-from agents.base import BaseAgent
-from agents.base import RESUME_STRATEGIES
+from agents.base import RESUME_STRATEGIES, AgentFactory, BaseAgent
 from core.config import get_settings
 from core.queue import JD_FLAGGED, JD_READY, queue_manager
-from core.resume_store import DATA_DIR, get_resume_text as _get_resume_text
+from core.resume_store import DATA_DIR
+from core.resume_store import get_resume_text as _get_resume_text
 from core.websocket import ws_manager
-
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -107,9 +105,9 @@ class ResumeEditorAgent(BaseAgent):
                 ),
                 timeout=30.0
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.error("Embedding generation timed out for job_id=%s", job_id)
-            raise TimeoutError("AI embedding timeout")
+            raise TimeoutError("AI embedding timeout") from None
 
         match_score_before = cosine_similarity(resume_embedding, jd_embedding)
 
@@ -138,9 +136,9 @@ class ResumeEditorAgent(BaseAgent):
                 self.strategy.edit(resume_text, jd_text, gap_skills),
                 timeout=60.0
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.error("Resume edit strategy timed out for job_id=%s", job_id)
-            raise TimeoutError("AI resume edit strategy timeout")
+            raise TimeoutError("AI resume edit strategy timeout") from None
 
         await ws_manager.publish_event(
             "agent_progress",
@@ -214,7 +212,7 @@ class ResumeEditorAgent(BaseAgent):
     ) -> None:
         # Persist to DB before queuing
         try:
-            from db.persistence import upsert_resume_version, upsert_application
+            from db.persistence import upsert_application, upsert_resume_version
             resume_version_id = await upsert_resume_version(result)
             await upsert_application(result, resume_version_id=resume_version_id or None)
         except Exception as exc:
@@ -367,7 +365,7 @@ class ResumeEditorAgent(BaseAgent):
                     # 3a. Identify original content bounds for this section
                     start_index = i + 1
                     end_index = start_index
-                    common_headings = {"education", "experience", "projects", "skills", "summary", "technical skills", "education", "competitions", "achievements", "work experience"}
+                    common_headings = {"education", "experience", "projects", "skills", "summary", "technical skills", "competitions", "achievements", "work experience"}
                     while end_index < len(paragraphs):
                         next_p = paragraphs[end_index]
                         next_text = next_p.text.strip().lower().strip(":")
@@ -393,14 +391,9 @@ class ResumeEditorAgent(BaseAgent):
                     
                     # 3d. If new content is LONGER, insert new paragraphs cloning the style
                     elif len(new_lines) > original_content_count:
-                        last_p = paragraphs[end_index - 1] if original_content_count > 0 else p
+                        # Insert each extra line before the next heading so it lands
+                        # at the end of this section (or append if this is the last one).
                         for j in range(original_content_count, len(new_lines)):
-                            # Insert after last_p
-                            new_p = last_p.insert_paragraph_before(new_lines[j], shared_style or p.style)
-                            # Note: insert_paragraph_before is before. To do after, we need XML level.
-                            # But for a resume, inserting before the next heading (paragraphs[end_index]) is safer.
-                            
-                            # Correction: if we have next_p at end_index, insert before it.
                             if end_index < len(paragraphs):
                                 paragraphs[end_index].insert_paragraph_before(new_lines[j], shared_style or p.style)
                             else:
@@ -427,7 +420,8 @@ class ResumeEditorAgent(BaseAgent):
         current_section = None
         for line in lines[2:]:
             stripped = line.strip()
-            if not stripped: continue
+            if not stripped:
+                continue
             
             lower_stripped = stripped.lower().strip(":")
             if lower_stripped in edits_map:

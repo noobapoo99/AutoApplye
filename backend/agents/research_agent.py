@@ -1,26 +1,19 @@
 from __future__ import annotations
 
-from abc import ABC
-from abc import abstractmethod
 import asyncio
 import json
 import logging
 import re
+from abc import ABC, abstractmethod
 from typing import Any
 
 import httpx
 
-from agents.base import AgentFactory
-from agents.base import BaseAgent
+from agents.base import AgentFactory, BaseAgent
 from core.config import get_settings
-from core.llm import llm_client
-from core.llm import with_exponential_backoff
-from core.queue import JD_ENRICHED
-from core.queue import queue_manager
-from core.redis_client import cache_get
-from core.redis_client import cache_set
-from core.redis_client import make_cache_key
-
+from core.llm import llm_client, with_exponential_backoff
+from core.queue import JD_ENRICHED, queue_manager
+from core.redis_client import cache_get, cache_set, make_cache_key
 
 logger = logging.getLogger(__name__)
 settings = get_settings()

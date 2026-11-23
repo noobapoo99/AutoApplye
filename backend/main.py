@@ -1,12 +1,11 @@
 import asyncio
-from contextlib import asynccontextmanager
 import logging
-from pathlib import Path
 import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-
 
 # Ensure backend root is in sys.path
 BACKEND_ROOT = Path(__file__).resolve().parent
@@ -14,17 +13,17 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 # Core imports
-from core.config import get_settings
-from core.queue import queue_manager
-from core.websocket import ws_manager, redis_event_listener
-from db.models import init_db
+from api.router_applications import router as applications_router
+from api.router_auth import router as auth_router
 
 # Router imports
 from api.router_jobs import router as jobs_router
-from api.router_applications import router as applications_router
-from api.router_auth import router as auth_router
-from api.router_user import router as user_router
 from api.router_stats import router as stats_router
+from api.router_user import router as user_router
+from core.config import get_settings
+from core.queue import queue_manager
+from core.websocket import redis_event_listener, ws_manager
+from db.models import init_db
 
 # Logging setup
 logger = logging.getLogger(__name__)

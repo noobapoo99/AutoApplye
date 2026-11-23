@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -7,16 +8,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from api.serializers import (
-    serialize_application_summary,
     serialize_application_detail,
+    serialize_application_summary,
     serialize_datetime,
 )
 from core.config import get_settings
 from core.queue import JD_ENRICHED, queue_manager
 from core.resume_store import DATA_DIR
-from db.models import Application, ApplicationStatus, AsyncSessionLocal, ResumeVersion, Job
+from db.models import Application, ApplicationStatus, AsyncSessionLocal, Job, ResumeVersion
 
 router = APIRouter(prefix="/api", tags=["applications"])
+logger = logging.getLogger(__name__)
 settings = get_settings()
 BACKEND_ROOT = DATA_DIR.parent
 
@@ -164,22 +166,21 @@ async def rerun_pipeline(application_id: str) -> dict[str, str]:
         if not application:
             raise HTTPException(status_code=404, detail="Application not found")
 
-        # Set status back to researching or resume_editing to reflect re-run
+        # Set status back to resume_editing to reflect the re-run
         application.status = ApplicationStatus.resume_editing
         if application.job:
             application.job.status = ApplicationStatus.resume_editing
-            
-        await queue_manager.publish(
-            JD_ENRICHED,
-            {
-                "job_id": application.job_id,
-                "company_name": application.company_name,
-                "role_title": application.role_title,
-                "jd_text": application.job.raw_text if application.job else "",
-            },
-            "jd.enriched.manual_rerun"
-        )
-        
+
+        message = {
+            "job_id": application.job_id,
+            "company_name": application.company_name,
+            "role_title": application.role_title,
+            "jd_text": application.job.raw_text if application.job else "",
+        }
+        # Commit before publishing so a fast worker can't read the old status
+        # and then have its own update overwritten by this commit.
         await session.commit()
+
+    await queue_manager.publish(JD_ENRICHED, message, "jd.enriched.manual_rerun")
 
     return {"status": "queued"}

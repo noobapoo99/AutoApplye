@@ -2,7 +2,9 @@ import axios from "axios";
 
 import type { Application, EmailThread, FlaggedJob, ResumeStatus, Stats, UserProfile } from "@/types";
 
-const api = axios.create({
+// Exported so the debug interceptor can hook this instance: interceptors
+// registered on the global `axios` object do not apply to created instances.
+export const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL || "",
 });
 

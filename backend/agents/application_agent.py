@@ -1,20 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
-from playwright.async_api import Page
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
-from agents.base import AgentFactory
-from agents.base import BaseAgent
-from core.redis_client import acquire_lock
-from core.redis_client import application_limiter
-from core.redis_client import release_lock
+from agents.base import AgentFactory, BaseAgent
+from core.redis_client import acquire_lock, application_limiter, release_lock
 from core.websocket import ws_manager
-
 
 logger = logging.getLogger(__name__)
 
@@ -434,7 +429,7 @@ class ApplicationAgent(BaseAgent):
                 "role_title": role_title,
                 "apply_url": apply_url,
                 "applied_at": (
-                    datetime.now(timezone.utc).isoformat() if success else None
+                    datetime.now(UTC).isoformat() if success else None
                 ),
                 "form_fill_result": form_fill_result,
                 "success": success,
@@ -519,9 +514,10 @@ class ApplicationAgent(BaseAgent):
     ) -> None:
         # Persist final application status to DB
         try:
+            from datetime import datetime
+
             from db.models import ApplicationStatus
             from db.persistence import update_application_status
-            from datetime import datetime, timezone
 
             job_id = result.get("job_id")
             success = bool(result.get("success"))
@@ -534,7 +530,7 @@ class ApplicationAgent(BaseAgent):
                     applied_at_raw = result.get("applied_at")
                     applied_at = (
                         datetime.fromisoformat(applied_at_raw)
-                        if applied_at_raw else datetime.now(timezone.utc)
+                        if applied_at_raw else datetime.now(UTC)
                     )
                 await update_application_status(
                     job_id,

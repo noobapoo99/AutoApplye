@@ -1,5 +1,5 @@
 import pytest
-import pytest_asyncio
+
 
 @pytest.mark.asyncio
 async def test_cosine_similarity():
@@ -38,18 +38,20 @@ async def test_hallucination_criteria_exactly_six():
 
 @pytest.mark.asyncio
 async def test_agent_factory_all_registered():
-    import agents.scout_agent, agents.research_agent, agents.resume_agent
-    import agents.application_agent, agents.gmail_agent
+    import agents.application_agent  # noqa: F401
+    import agents.gmail_agent  # noqa: F401
+    import agents.research_agent  # noqa: F401
+    import agents.resume_agent  # noqa: F401
+    import agents.scout_agent  # noqa: F401
     from agents.base import AgentFactory
     for name in ["scout","research","resume","application","gmail"]:
         assert name in AgentFactory.available(), f"Agent not registered: {name}"
 
 @pytest.mark.asyncio
 async def test_agent_factory_creates_correct_type():
-    import agents.scout_agent, agents.research_agent
     from agents.base import AgentFactory
-    from agents.scout_agent import JDScoutAgent
     from agents.research_agent import CompanyResearchAgent
+    from agents.scout_agent import JDScoutAgent
     scout = AgentFactory.create("scout", search_query="test")
     assert isinstance(scout, JDScoutAgent)
     research = AgentFactory.create("research")
@@ -76,8 +78,9 @@ async def test_application_status_values():
 
 @pytest.mark.asyncio
 async def test_base_agent_has_required_methods():
-    from agents.base import BaseAgent
     import inspect
+
+    from agents.base import BaseAgent
     assert hasattr(BaseAgent, "run")
     assert inspect.iscoroutinefunction(BaseAgent.run)
     assert hasattr(BaseAgent, "process")

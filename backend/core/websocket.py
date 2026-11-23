@@ -1,6 +1,7 @@
+import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import WebSocket
@@ -41,7 +42,7 @@ class ConnectionManager:
 
         payload = {
             "event": event_type,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             **kwargs,
         }
         try:
@@ -57,33 +58,57 @@ ws_manager = ConnectionManager()
 def event_payload(event_type: str, **kwargs: Any) -> dict[str, Any]:
     return {
         "event": event_type,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         **kwargs,
     }
 
 
+REDIS_RETRY_INITIAL_S = 1.0
+REDIS_RETRY_MAX_S = 30.0
+
+
 async def redis_event_listener() -> None:
     """
-    Subscribes to the 'agent_events' Redis channel and broadcasts 
+    Subscribes to the 'agent_events' Redis channel and broadcasts
     every message received to all connected WebSockets.
     Should be run as a background task in the API lifespan.
+
+    Reconnects with exponential backoff if the Redis connection drops,
+    so live logs recover without restarting the API.
     """
     from core.redis_client import get_redis_client
 
-    client = get_redis_client()
-    pubsub = client.pubsub()
-    try:
-        await pubsub.subscribe("agent_events")
-        logger.info("Subscribed to Redis 'agent_events' channel")
+    delay = REDIS_RETRY_INITIAL_S
+    while True:
+        pubsub = None
+        try:
+            client = get_redis_client()
+            pubsub = client.pubsub()
+            await pubsub.subscribe("agent_events")
+            logger.info("Subscribed to Redis 'agent_events' channel")
+            delay = REDIS_RETRY_INITIAL_S
 
-        async for message in pubsub.listen():
-            if message["type"] == "message":
+            async for message in pubsub.listen():
+                if message["type"] != "message":
+                    continue
                 try:
                     data = json.loads(message["data"])
                     await ws_manager.broadcast(data)
                 except Exception as exc:
                     logger.warning("Failed to decode or broadcast Redis event: %s", exc)
-    except Exception as exc:
-        logger.error("Redis event listener crashed: %s", exc)
-    finally:
-        await pubsub.unsubscribe("agent_events")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "Redis event listener error: %s — reconnecting in %.0fs", exc, delay
+            )
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.unsubscribe("agent_events")
+                    await pubsub.aclose()
+                except Exception:
+                    pass
+
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, REDIS_RETRY_MAX_S)

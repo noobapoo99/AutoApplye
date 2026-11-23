@@ -1,19 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-
 import type { LogEvent } from "@/types";
+import { useDebugActions } from "@/lib/debugContext";
 
 const RECONNECT_DELAY_MS = 3000;
 const HEARTBEAT_MS = 25000;
 const MAX_LOGS = 200;
 
 function getSocketUrl(): string | null {
-  // Try dedicated WS env var first
   const wsEnv = process.env.NEXT_PUBLIC_WS_URL?.replace(/\/$/, "");
   if (wsEnv) return `${wsEnv}/ws/logs`;
 
-  // Derive from API URL
   const apiUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
   if (apiUrl) {
     const wsUrl = apiUrl
@@ -22,7 +20,6 @@ function getSocketUrl(): string | null {
     return `${wsUrl}/ws/logs`;
   }
 
-  // Fallback: use current page host
   if (typeof window !== "undefined") {
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     return `${proto}://${window.location.host}/ws/logs`;
@@ -37,6 +34,7 @@ export function useAgentLogs() {
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const { addEntry } = useDebugActions();
 
   useEffect(() => {
     const socketUrl = getSocketUrl();
@@ -57,10 +55,7 @@ export function useAgentLogs() {
     };
 
     const scheduleReconnect = () => {
-      if (cancelled || reconnectRef.current || !socketUrl) {
-        return;
-      }
-
+      if (cancelled || reconnectRef.current || !socketUrl) return;
       reconnectRef.current = setTimeout(() => {
         reconnectRef.current = null;
         connect();
@@ -81,9 +76,7 @@ export function useAgentLogs() {
     };
 
     const connect = () => {
-      if (!socketUrl || cancelled) {
-        return;
-      }
+      if (!socketUrl || cancelled) return;
 
       const socket = new WebSocket(socketUrl);
       socketRef.current = socket;
@@ -95,12 +88,38 @@ export function useAgentLogs() {
         }
         setConnected(true);
         startHeartbeat();
+        addEntry({
+          type: "websocket",
+          level: "success",
+          label: "WebSocket connected",
+          detail: socketUrl,
+        });
       };
 
       socket.onmessage = (event) => {
         try {
           const parsed = JSON.parse(event.data) as LogEvent;
           setLogs((current) => [...current, parsed].slice(-MAX_LOGS));
+
+          // Route to debug drawer
+          const isError =
+            parsed.event === "pipeline_error" ||
+            parsed.event?.includes("error") ||
+            parsed.event?.includes("fail");
+
+          addEntry({
+            type: "websocket",
+            level: isError ? "error" : "info",
+            label: `WS: ${parsed.event}`,
+            detail: parsed.error
+              ? `Error: ${parsed.error}`
+              : parsed.query
+                ? `Query: ${parsed.query}`
+                : parsed.jobs_found !== undefined
+                  ? `${parsed.jobs_found} jobs`
+                  : undefined,
+            payload: parsed,
+          });
         } catch {
           setLogs((current) =>
             [
@@ -112,11 +131,23 @@ export function useAgentLogs() {
               },
             ].slice(-MAX_LOGS),
           );
+          addEntry({
+            type: "websocket",
+            level: "warn",
+            label: "WS: unparseable message",
+            detail: event.data?.slice(0, 200),
+          });
         }
       };
 
       socket.onerror = () => {
         setConnected(false);
+        addEntry({
+          type: "websocket",
+          level: "error",
+          label: "WebSocket error",
+          detail: socketUrl ?? "unknown url",
+        });
       };
 
       socket.onclose = () => {
@@ -125,12 +156,26 @@ export function useAgentLogs() {
         if (socketRef.current === socket) {
           socketRef.current = null;
         }
+        if (!cancelled) {
+          addEntry({
+            type: "websocket",
+            level: "warn",
+            label: "WebSocket disconnected — retrying in 3s",
+            detail: socketUrl ?? undefined,
+          });
+        }
         scheduleReconnect();
       };
     };
 
     if (!socketUrl) {
       setConnected(false);
+      addEntry({
+        type: "websocket",
+        level: "error",
+        label: "WebSocket URL could not be determined",
+        detail: "Set NEXT_PUBLIC_WS_URL or NEXT_PUBLIC_API_URL",
+      });
       return;
     }
 
@@ -145,7 +190,7 @@ export function useAgentLogs() {
         socketRef.current = null;
       }
     };
-  }, []);
+  }, [addEntry]);
 
   return { logs, connected };
 }

@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-from hashlib import md5
 import json
 import logging
 import math
 import time
+from hashlib import md5
 from typing import Any
 
 from core.config import get_settings
-
 
 logger = logging.getLogger(__name__)
 settings = get_settings()

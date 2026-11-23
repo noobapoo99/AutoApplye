@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 import logging
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
-from agents.base import AgentFactory
-from agents.base import BaseAgent
-
+from agents.base import AgentFactory, BaseAgent
 
 logger = logging.getLogger(__name__)
 
@@ -345,8 +343,8 @@ class GmailTrackerAgent(BaseAgent):
             raise
 
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc).strftime("%Y/%m/%d")
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC).strftime("%Y/%m/%d")
 
     @staticmethod
     def _group_threads(emails: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -455,8 +453,8 @@ class GmailTrackerAgent(BaseAgent):
             try:
                 parsed = parsedate_to_datetime(date_header)
                 if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone.utc)
-                return parsed.astimezone(timezone.utc).timestamp()
+                    parsed = parsed.replace(tzinfo=UTC)
+                return parsed.astimezone(UTC).timestamp()
             except Exception:
                 logger.debug("Failed to parse Gmail Date header", exc_info=True)
 
@@ -469,7 +467,7 @@ class GmailTrackerAgent(BaseAgent):
             try:
                 parsed = datetime.fromtimestamp(
                     float(internal_date) / 1000.0,
-                    tz=timezone.utc,
+                    tz=UTC,
                 )
                 return parsed.isoformat()
             except (TypeError, ValueError, OverflowError):
@@ -480,12 +478,12 @@ class GmailTrackerAgent(BaseAgent):
             try:
                 parsed = parsedate_to_datetime(date_header)
                 if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone.utc)
-                return parsed.astimezone(timezone.utc).isoformat()
+                    parsed = parsed.replace(tzinfo=UTC)
+                return parsed.astimezone(UTC).isoformat()
             except Exception:
                 logger.debug("Failed to parse Gmail header date", exc_info=True)
 
-        return datetime.now(timezone.utc).isoformat()
+        return datetime.now(UTC).isoformat()
 
 
 __all__ = [

@@ -1,5 +1,9 @@
-import os, asyncio, logging
+import asyncio
+import logging
+import os
+
 import structlog
+
 from core.config import get_settings
 
 # Configure standard logging to match API settings so agent/core logs are visible
@@ -9,14 +13,13 @@ logging.basicConfig(
 )
 
 # Import all agent modules to trigger @AgentFactory.register() decorators
-import agents.scout_agent
-import agents.research_agent
-import agents.resume_agent
-import agents.application_agent
-import agents.gmail_agent
-
-from core.queue import queue_manager, JD_RAW, JD_ENRICHED, JD_READY
+import agents.application_agent  # noqa: F401
+import agents.gmail_agent  # noqa: F401
+import agents.research_agent  # noqa: F401
+import agents.resume_agent  # noqa: F401
+import agents.scout_agent  # noqa: F401
 from agents.base import AgentFactory
+from core.queue import JD_ENRICHED, JD_RAW, JD_READY, queue_manager
 
 logger = structlog.get_logger()
 WORKER_TYPE = os.environ.get("WORKER_TYPE", "research")
@@ -42,9 +45,11 @@ async def run_queue_worker():
     await asyncio.get_event_loop().create_future()
 
 async def run_gmail_worker():
-    from db.models import AsyncSessionLocal, Application, ApplicationStatus
-    from agents.gmail_agent import GmailTrackerAgent
     from sqlalchemy import select
+
+    from agents.gmail_agent import GmailTrackerAgent
+    from core.resume_store import get_gmail_credentials
+    from db.models import Application, ApplicationStatus, AsyncSessionLocal
 
     await queue_manager.connect()
     logger.info("Gmail worker started, polling every 30 minutes")
@@ -60,13 +65,21 @@ async def run_gmail_worker():
                 applications = result.scalars().all()
                 logger.info("Gmail poll", checking=len(applications))
 
+                # Re-read every cycle so connecting Gmail takes effect without a restart.
+                credentials = get_gmail_credentials()
+                if not credentials:
+                    logger.warning("Gmail not connected; visit /auth/gmail to authorize")
+                    applications = []
+
                 for app in applications:
-                    agent = GmailTrackerAgent(credentials=None)
+                    agent = GmailTrackerAgent(credentials=credentials)
+                    applied_at = app.applied_at or app.last_updated
                     try:
                         await agent.run({
                             "application_id": app.id,
                             "company_name": app.company_name,
                             "role_title": app.role_title,
+                            "applied_at": applied_at.isoformat() if applied_at else "",
                         })
                     except Exception as e:
                         logger.error("Gmail agent error", app_id=app.id, error=str(e))

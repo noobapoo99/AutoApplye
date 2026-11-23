@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 RESUME_PATH = DATA_DIR / "base_resume.docx"
 PROFILE_PATH = DATA_DIR / "user_profile.json"
+GMAIL_TOKEN_PATH = DATA_DIR / "gmail_token.json"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -34,7 +35,7 @@ def get_resume_metadata() -> dict[str, Any] | None:
         "uploaded": True,
         "filename": RESUME_PATH.name,
         "size_bytes": stat.st_size,
-        "last_modified": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+        "last_modified": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
     }
 
 
@@ -177,10 +178,36 @@ def save_user_profile(profile: dict[str, Any]) -> dict[str, Any]:
     return profile
 
 
+# ---------------------------------------------------------------------------
+# Gmail OAuth credentials
+# ---------------------------------------------------------------------------
+
+def save_gmail_credentials(credentials: dict[str, Any]) -> None:
+    """Persist Gmail OAuth credentials (authorized-user JSON) for the workers."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    GMAIL_TOKEN_PATH.write_text(json.dumps(credentials), encoding="utf-8")
+    GMAIL_TOKEN_PATH.chmod(0o600)
+    logger.info("Gmail credentials saved to %s", GMAIL_TOKEN_PATH)
+
+
+def get_gmail_credentials() -> dict[str, Any] | None:
+    """Return stored Gmail OAuth credentials, or None if Gmail isn't connected."""
+    if not GMAIL_TOKEN_PATH.exists():
+        return None
+    try:
+        return json.loads(GMAIL_TOKEN_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        logger.exception("Failed to read Gmail credentials")
+        return None
+
+
 __all__ = [
     "DATA_DIR",
     "RESUME_PATH",
     "PROFILE_PATH",
+    "GMAIL_TOKEN_PATH",
+    "save_gmail_credentials",
+    "get_gmail_credentials",
     "get_resume_metadata",
     "get_resume_text",
     "save_resume",

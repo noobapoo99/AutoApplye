@@ -1,18 +1,13 @@
 from __future__ import annotations
 
-from abc import ABC
-from abc import abstractmethod
 import json
 import logging
 import re
-from typing import Any
-from typing import Protocol
-from typing import runtime_checkable
+from abc import ABC, abstractmethod
+from typing import Any, Protocol, runtime_checkable
 
-from core.llm import hallucination_scorer
-from core.llm import llm_client
+from core.llm import hallucination_scorer, llm_client
 from core.websocket import ws_manager
-
 
 logger = logging.getLogger(__name__)
 

@@ -3,8 +3,10 @@ Minimal HTTP health check server — stdlib only.
 Starts on port 8001 in a background thread.
 Called by docker-compose and Render healthchecks.
 """
-import json, threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -27,6 +29,6 @@ def start_health_server(port: int = 8001) -> threading.Thread:
 if __name__ == "__main__":
     import time
     t = start_health_server()
-    print(f"Health server running on :8001")
+    print("Health server running on :8001")
     while True:
         time.sleep(60)

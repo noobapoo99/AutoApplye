@@ -6,11 +6,10 @@ Each function is idempotent (upsert-style) so agents can call them safely on ret
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from db.models import (
     Application,

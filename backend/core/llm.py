@@ -1,18 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import functools
 import json
 import logging
 import random
+from collections.abc import Awaitable, Callable
 from typing import Any, ParamSpec, TypeVar
 
 from core.config import get_settings
-from core.redis_client import cache_get
-from core.redis_client import cache_set
-from core.redis_client import make_cache_key
-
 
 logger = logging.getLogger(__name__)
 settings = get_settings()

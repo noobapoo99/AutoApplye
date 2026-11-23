@@ -42,6 +42,7 @@ htmlcov/
 # Generated application data (keep the checked-in base resume only)
 backend/data/resumes/
 backend/data/user_profile.json
+backend/data/gmail_token.json
 
 # Virtual environments
 venv/

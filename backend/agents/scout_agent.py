@@ -2,30 +2,24 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from pathlib import Path
 import json
 import logging
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 from uuid import uuid4
 
 import httpx
-from PIL import Image
-from playwright.async_api import Page
-from playwright.async_api import async_playwright
 import pytesseract
+from PIL import Image
+from playwright.async_api import Page, async_playwright
 
-from agents.base import AgentFactory
-from agents.base import BaseAgent
+from agents.base import AgentFactory, BaseAgent
 from core.config import get_settings
 from core.llm import with_exponential_backoff
-from core.queue import JD_RAW
-from core.queue import queue_manager
-from core.redis_client import cache_get
-from core.redis_client import cache_set
-from core.redis_client import make_cache_key
-
+from core.queue import JD_RAW, queue_manager
+from core.redis_client import cache_get, cache_set, make_cache_key
 
 logger = logging.getLogger(__name__)
 settings = get_settings()

@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
 import json
 import logging
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from core.config import get_settings
-
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -129,7 +128,7 @@ class QueueManager:
             "failed_queue": queue_key,
             "reason": reason,
             "payload": payload,
-            "failed_at": datetime.now(timezone.utc).isoformat(),
+            "failed_at": datetime.now(UTC).isoformat(),
         }
         await self.publish(dlq_key, envelope, routing_key=dlq_key)
 
