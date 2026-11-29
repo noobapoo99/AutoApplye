@@ -8,13 +8,21 @@ from typing import Any
 from playwright.async_api import Page, async_playwright
 
 from agents.base import AgentFactory, BaseAgent
-from core.redis_client import acquire_lock, application_limiter, release_lock
+from core.redis_client import acquire_lock, application_limiter, extend_lock, release_lock
 from core.tracking import APPLY, StageTracker
 from core.websocket import ws_manager
 
 logger = logging.getLogger(__name__)
 
 APPLICATION_LOCK_TTL_SECONDS = 900
+# How long a job waits for the application rate limiter before giving up.
+# Kept under RabbitMQ's default 30-minute ack timeout: the message stays
+# unacked while we wait, and RabbitMQ closes channels that exceed it.
+MAX_RATE_LIMIT_WAIT_SECONDS = 20 * 60
+# Post a progress update this often while waiting, so the Runs page shows
+# why the job is paused (and doesn't flag it as stalled).
+RATE_LIMIT_REPORT_EVERY_SECONDS = 5 * 60
+_sleep = asyncio.sleep  # indirection so tests can skip real waiting
 MAX_APPLY_ATTEMPTS = 4
 PERSONAL_INFO_DELAY_SECONDS = 0.3
 RESUME_UPLOAD_DELAY_SECONDS = 1.0
@@ -343,6 +351,19 @@ class ApplicationAgent(BaseAgent):
 
     def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
         details = {"apply_url": result.get("apply_url"), "form_fill_result": result.get("form_fill_result")}
+        if result.get("error") == "duplicate_in_progress":
+            # Another worker holds this job's lock and is applying right now;
+            # this delivery is a duplicate. Its outcome is the other worker's.
+            tracker.skip("Skipped a duplicate delivery: another worker is already applying to this job")
+            return
+        if result.get("error") == "rate_limited":
+            minutes = MAX_RATE_LIMIT_WAIT_SECONDS // 60
+            tracker.fail(
+                f"Application not submitted: still rate limited after waiting {minutes}m",
+                error="rate_limited",
+                **details,
+            )
+            return
         if result.get("success"):
             tracker.succeed(f"Applied via {result.get('apply_url') or 'apply page'}", **details)
         else:
@@ -410,22 +431,20 @@ class ApplicationAgent(BaseAgent):
         )
 
         try:
-            allowed, wait_secs = await application_limiter.is_allowed()
-            if not allowed:
-                sleep_seconds = min(wait_secs, 60.0)
-                await asyncio.sleep(sleep_seconds)
-                allowed, wait_secs = await application_limiter.is_allowed()
-                if not allowed:
-                    return self._soft_failure_result(
-                        job_id=job_id,
-                        company_name=company_name,
-                        role_title=role_title,
-                        apply_url=apply_url,
-                        match_score=match_score,
-                        resume_version_id=resume_version_id,
-                        error="rate_limited",
-                        wait_seconds=sleep_seconds,
-                    )
+            if not await self._wait_for_application_slot(job_id):
+                return self._soft_failure_result(
+                    job_id=job_id,
+                    company_name=company_name,
+                    role_title=role_title,
+                    apply_url=apply_url,
+                    match_score=match_score,
+                    resume_version_id=resume_version_id,
+                    error="rate_limited",
+                    wait_seconds=MAX_RATE_LIMIT_WAIT_SECONDS,
+                )
+            # Waiting may have used up much of the lock's lifetime; renew it
+            # so it can't expire while the application is being submitted.
+            await extend_lock(job_id, APPLICATION_LOCK_TTL_SECONDS)
 
             form_fill_result = await self._apply_with_backoff(apply_url, resume_path)
             success = bool(
@@ -457,6 +476,39 @@ class ApplicationAgent(BaseAgent):
             return result
         finally:
             await release_lock(job_id)
+
+    async def _wait_for_application_slot(self, job_id: str) -> bool:
+        """
+        Wait until the rate limiter allows another application, checking at
+        least once a minute. Returns False after MAX_RATE_LIMIT_WAIT_SECONDS.
+        """
+        waited = 0.0
+        last_report: float | None = None
+        while True:
+            allowed, wait_secs = await application_limiter.is_allowed()
+            if allowed:
+                if waited:
+                    logger.info("Application slot for job_id=%s after waiting %.0fs", job_id, waited)
+                return True
+            if waited >= MAX_RATE_LIMIT_WAIT_SECONDS:
+                logger.warning("Still rate limited after %.0fs for job_id=%s; giving up", waited, job_id)
+                return False
+            if last_report is None or waited - last_report >= RATE_LIMIT_REPORT_EVERY_SECONDS:
+                minutes = int(waited // 60)
+                so_far = f"{minutes}m so far" if minutes else "just started"
+                await ws_manager.publish_event(
+                    "agent_progress",
+                    agent=self.agent_name,
+                    job_id=job_id,
+                    message=(
+                        "Rate limited: waiting for an application slot "
+                        f"({so_far}, up to {MAX_RATE_LIMIT_WAIT_SECONDS // 60}m)"
+                    ),
+                )
+                last_report = waited
+            sleep_for = min(max(float(wait_secs or 0), 1.0), 60.0, MAX_RATE_LIMIT_WAIT_SECONDS - waited)
+            await _sleep(sleep_for)
+            waited += sleep_for
 
     async def _apply_with_backoff(
         self,

@@ -83,7 +83,8 @@ _HINTS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"TimeoutError|timed out|timeout",
          "A step took too long, usually a slow AI call or website. Re-running often works."),
         (r"\brate_limited\b",
-         "The application rate limit was hit; try again later."),
+         "Applications hit the rate limit (too many in a short time), even after waiting 20 minutes. "
+         "Re-run this job later, or start fewer jobs at once."),
         (r"duplicate_in_progress",
          "This job is already being applied to by another worker."),
         (r"Invalid payload",

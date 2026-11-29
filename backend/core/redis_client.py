@@ -134,6 +134,12 @@ async def acquire_lock(job_id: str, ttl_seconds: int) -> bool:
     return bool(result)
 
 
+async def extend_lock(job_id: str, ttl_seconds: int) -> None:
+    """Reset a held lock's expiry (e.g. after a long wait, before the real work)."""
+    client = get_redis_client()
+    await client.expire(f"lock:job:{job_id}", ttl_seconds)
+
+
 async def release_lock(job_id: str) -> None:
     client = get_redis_client()
     await client.delete(f"lock:job:{job_id}")
@@ -149,6 +155,7 @@ application_limiter = LeakyBucketRateLimiter(
 __all__ = [
     "LeakyBucketRateLimiter",
     "acquire_lock",
+    "extend_lock",
     "application_limiter",
     "cache_get",
     "cache_set",

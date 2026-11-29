@@ -196,6 +196,11 @@ class StageTracker:
         self.status, self.message = WARNING, message
         self.data.update(data)
 
+    def skip(self, message: str, **data: Any) -> None:
+        """End without an outcome of its own (e.g. a duplicate delivery another worker is handling)."""
+        self.status, self.message = INFO, message
+        self.data.update(data)
+
     def fail(self, message: str, error: str | None = None, **data: Any) -> None:
         """Mark a failure that didn't raise (e.g. the agent returned success=False)."""
         self.status, self.message, self.error = FAILED, message, error or message
