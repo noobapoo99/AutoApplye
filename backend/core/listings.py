@@ -1,12 +1,14 @@
 """
-Turn search-engine results into job listing previews (no scraping).
+Turn search results into job listing previews (no scraping).
 
-Google results for LinkedIn job pages carry enough to decide whether a job
-is worth pursuing: the title usually encodes role, company and location, and
-the snippet gives a short description. Pure functions, easy to test.
+Search uses SerpAPI's Google Jobs engine, which returns structured postings
+(title, company, location, description, apply links). The older helpers for
+plain Google results of LinkedIn pages are kept for URL normalisation.
+Pure functions, easy to test.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -103,4 +105,86 @@ def parse_listings(payload: dict[str, Any], limit: int) -> list[dict[str, Any]]:
     return listings
 
 
-__all__ = ["parse_listing", "parse_listings", "parse_title", "url_key"]
+def job_key(title: str | None, company: str | None, location: str | None) -> str:
+    """
+    Identity for a posting across searches. Google Jobs gives each posting
+    several apply links (LinkedIn, Indeed, the company site…), so the link
+    can't identify it; role + company + location can.
+    """
+    norm = "|".join(_WS.sub(" ", (part or "").lower()).strip() for part in (title, company, location))
+    return "job:" + hashlib.sha1(norm.encode("utf-8")).hexdigest()[:24]
+
+
+def _best_link(job: dict[str, Any]) -> str | None:
+    """The page to scrape and apply on: the first apply option Google lists."""
+    for option in job.get("apply_options") or []:
+        link = option.get("link") if isinstance(option, dict) else None
+        if isinstance(link, str) and link.startswith("http"):
+            return link
+    for key in ("share_link", "link"):
+        if isinstance(job.get(key), str) and job[key].startswith("http"):
+            return job[key]
+    return None
+
+
+def parse_google_job(job: dict[str, Any], rank: int) -> dict[str, Any] | None:
+    """One Google Jobs result -> listing preview, or None if it has no usable link."""
+    link = _best_link(job)
+    title = _clean(str(job.get("title") or ""))
+    if not link or not title:
+        return None
+    company = _clean(str(job.get("company_name") or ""))
+    location = _clean(str(job.get("location") or ""))
+    ext = job.get("detected_extensions") or {}
+    meta = [
+        ext.get("schedule_type"),
+        f"Posted {ext['posted_at']}" if ext.get("posted_at") else None,
+        ext.get("salary"),
+        "Remote" if ext.get("work_from_home") else None,
+        job.get("via") if (job.get("via") or "").lower().startswith("via ") else (
+            f"via {job['via']}" if job.get("via") else None
+        ),
+    ]
+    description = _clean(str(job.get("description") or ""))
+    snippet_parts = [" · ".join(str(m) for m in meta if m)]
+    if description:
+        snippet_parts.append(description[:400] + ("…" if len(description) > 400 else ""))
+    snippet = " — ".join(part for part in snippet_parts if part) or None
+    return {
+        "url": link,
+        "url_key": job_key(title, company, location),
+        "title": title[:512],
+        "role_title": title[:255],
+        "company_name": (company or "")[:255] or None,
+        "location": (location or "")[:255] or None,
+        "snippet": snippet,
+        "rank": rank,
+    }
+
+
+def parse_google_jobs(jobs: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Google Jobs results -> de-duplicated listings, best-ranked first."""
+    listings: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        listing = parse_google_job(job, rank=len(listings) + 1)
+        if listing is None or listing["url_key"] in seen:
+            continue
+        seen.add(listing["url_key"])
+        listings.append(listing)
+        if len(listings) >= limit:
+            break
+    return listings
+
+
+__all__ = [
+    "job_key",
+    "parse_google_job",
+    "parse_google_jobs",
+    "parse_listing",
+    "parse_listings",
+    "parse_title",
+    "url_key",
+]

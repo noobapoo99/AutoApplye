@@ -79,6 +79,7 @@ export async function submitReviewDecision(
 export async function triggerJobSearch(
   query: string,
   max_jobs = 10,
+  location?: string | null,
 ): Promise<{ pipeline_id: string }> {
   const { data } = await api.post<{
     pipeline_id: string;
@@ -87,6 +88,7 @@ export async function triggerJobSearch(
   }>("/api/jobs/search", {
     query,
     max_jobs,
+    location: location?.trim() || null,
   });
 
   return { pipeline_id: data.pipeline_id };

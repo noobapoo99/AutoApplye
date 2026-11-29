@@ -5,12 +5,14 @@ import os
 import structlog
 
 from core.config import get_settings
+from core.redaction import configure_logging_redaction
 
 # Configure standard logging to match API settings so agent/core logs are visible
 logging.basicConfig(
     level=getattr(logging, get_settings().log_level.upper(), logging.INFO),
     format="%(message)s",
 )
+configure_logging_redaction()  # keep API keys out of logs
 
 # Import all agent modules to trigger @AgentFactory.register() decorators
 import agents.application_agent  # noqa: F401

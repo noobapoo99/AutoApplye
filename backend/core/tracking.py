@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
+from core.redaction import redact
+
 logger = logging.getLogger(__name__)
 
 # Stages, in pipeline order. "search" and "scrape" belong to the run; the
@@ -100,6 +102,7 @@ def sanitize(value: Any, depth: int = 0) -> Any:
             items.append(f"… {len(value) - _MAX_ITEMS} more")
         return items
     if isinstance(value, str):
+        value = redact(value)
         if len(value) > _MAX_STRING:
             return value[:_MAX_STRING] + f"… ({len(value)} chars)"
         return value
@@ -112,9 +115,9 @@ def _format_error(error: BaseException | str | None) -> tuple[str | None, str | 
     if error is None:
         return None, None, None
     if isinstance(error, str):
-        return None, error[:_MAX_ERROR], None
-    trace = "".join(tb.format_exception(type(error), error, error.__traceback__))
-    return type(error).__name__, (str(error) or repr(error))[:_MAX_ERROR], trace[-_MAX_TRACEBACK:]
+        return None, redact(error)[:_MAX_ERROR], None
+    trace = redact("".join(tb.format_exception(type(error), error, error.__traceback__)))
+    return type(error).__name__, redact(str(error) or repr(error))[:_MAX_ERROR], trace[-_MAX_TRACEBACK:]
 
 
 async def record_event(
@@ -140,7 +143,7 @@ async def record_event(
         job_id=str(job_id) if job_id else None,
         stage=stage,
         status=status,
-        message=message[:_MAX_ERROR],
+        message=redact(message)[:_MAX_ERROR],
         error_type=error_type,
         error=error_text,
         traceback=trace,

@@ -7,7 +7,7 @@ import httpx
 
 from agents.base import AgentFactory, BaseAgent
 from core.config import get_settings
-from core.listings import parse_listings
+from core.listings import parse_google_jobs
 from core.llm import with_exponential_backoff
 from core.redis_client import cache_get, cache_set, make_cache_key
 from core.tracking import SEARCH, StageTracker
@@ -15,6 +15,23 @@ from core.tracking import SEARCH, StageTracker
 logger = logging.getLogger(__name__)
 settings = get_settings()
 SERPAPI_CACHE_TTL_SECONDS = 3600
+GOOGLE_JOBS_PAGE_SIZE = 10
+GOOGLE_JOBS_MAX_PAGES = 5  # caps SerpAPI credits per search
+
+
+REMOTE_WORDS = {"remote", "anywhere", "work from home", "wfh"}
+
+
+def google_jobs_query(query: str, location: str | None) -> tuple[str, str | None]:
+    """
+    (q, location) for SerpAPI's Google Jobs. Its `location` must be a real
+    place, so "Remote"-style locations go into the search terms instead.
+    """
+    if not location:
+        return query, None
+    if location.strip().lower() in REMOTE_WORDS:
+        return f"{query} remote", None
+    return query, location.strip()
 
 
 @AgentFactory.register("scout")
@@ -42,7 +59,8 @@ class JDScoutAgent(BaseAgent):
 
     def describe_start(self, payload: dict[str, Any]) -> str:
         query = payload.get("search_query") or self.search_query or "?"
-        return f"Searching LinkedIn for \"{query}\" (up to {self.max_jobs} listings)"
+        where = f" in {payload['location']}" if payload.get("location") else ""
+        return f"Searching Google Jobs for \"{query}\"{where} (up to {self.max_jobs} listings)"
 
     def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
         found = len(result.get("listings") or [])
@@ -70,7 +88,8 @@ class JDScoutAgent(BaseAgent):
     async def process(self, payload: Any) -> dict[str, Any]:
         """Quick search: listing previews only. Nothing is scraped or queued here."""
         query = self._resolve_query(payload)
-        listings = await self._search_listings(query, self.max_jobs)
+        location = payload.get("location") if isinstance(payload, dict) else None
+        listings = await self._search_listings(query, self.max_jobs, location)
         return {"listings": listings, "query": query}
 
     async def emit_result(
@@ -86,24 +105,57 @@ class JDScoutAgent(BaseAgent):
         result.update(await save_search_results(run_id, result["listings"]))
 
     @with_exponential_backoff()
-    async def _search_listings(self, query: str, limit: int) -> list[dict[str, Any]]:
-        # Ask for extra results: some are LinkedIn search pages, not single jobs.
-        num = min(max(limit * 2, 10), 100)
-        cache_key = make_cache_key("serpapi:listings", query, num)
-        payload = await cache_get(cache_key)
-        if not isinstance(payload, dict):
-            params = {
-                "engine": "google",
-                "q": f'site:linkedin.com/jobs "{query}"',
-                "num": num,
-                "api_key": settings.serpapi_key,
-            }
+    async def _search_listings(
+        self, query: str, limit: int, location: str | None = None
+    ) -> list[dict[str, Any]]:
+        """
+        Job postings from SerpAPI's Google Jobs engine (10 per page, one
+        SerpAPI credit per page). Cached for an hour per query and size.
+        """
+        pages = min(max(1, -(-limit // GOOGLE_JOBS_PAGE_SIZE)), GOOGLE_JOBS_MAX_PAGES)
+        q, google_location = google_jobs_query(query, location)
+        cache_key = make_cache_key("serpapi:google_jobs", q, google_location or "", pages)
+        jobs = await cache_get(cache_key)
+        if not isinstance(jobs, list):
+            jobs = []
+            next_page_token: str | None = None
             async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.get("https://serpapi.com/search.json", params=params)
-                response.raise_for_status()
-                payload = {"organic_results": response.json().get("organic_results") or []}
-            await cache_set(cache_key, payload, SERPAPI_CACHE_TTL_SECONDS)
-        return parse_listings(payload, limit)
+                for _ in range(pages):
+                    params: dict[str, Any] = {
+                        "engine": "google_jobs",
+                        "q": q,
+                        "hl": "en",
+                        "api_key": settings.serpapi_key,
+                    }
+                    if google_location:
+                        params["location"] = google_location
+                    if next_page_token:
+                        params["next_page_token"] = next_page_token
+                    response = await client.get("https://serpapi.com/search.json", params=params)
+                    if response.status_code >= 400:
+                        # SerpAPI explains rejections (bad key, unsupported location…)
+                        # in the JSON body; surface that instead of a bare status.
+                        try:
+                            reason = response.json().get("error")
+                        except ValueError:
+                            reason = None
+                        if reason:
+                            raise RuntimeError(f"SerpAPI error ({response.status_code}): {reason}")
+                    response.raise_for_status()
+                    payload = response.json()
+                    page_jobs = payload.get("jobs_results") or []
+                    if not page_jobs:
+                        # SerpAPI answers "Google hasn't returned any results" with an
+                        # error field: that's an empty search, not a failure.
+                        if payload.get("error") and "hasn't returned any results" not in payload["error"]:
+                            raise RuntimeError(f"SerpAPI error: {payload['error']}")
+                        break
+                    jobs.extend(page_jobs)
+                    next_page_token = (payload.get("serpapi_pagination") or {}).get("next_page_token")
+                    if not next_page_token or len(jobs) >= limit:
+                        break
+            await cache_set(cache_key, jobs, SERPAPI_CACHE_TTL_SECONDS)
+        return parse_google_jobs(jobs, limit)
 
     def _resolve_query(self, payload: Any) -> str:
         if isinstance(payload, dict) and payload.get("search_query"):

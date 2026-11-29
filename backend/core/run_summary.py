@@ -70,6 +70,8 @@ _HINTS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
          "Redis isn't reachable. Live updates, caching and worker heartbeats need it running."),
         (r"asyncpg|could not connect to server|:5432|, 5432",
          "The database isn't reachable."),
+        (r"Unsupported.*location|location.*(not supported|unsupported|invalid)",
+         "Google doesn't recognise that location. Try a city and country, e.g. \"Bengaluru, India\", or \"Remote\"."),
         (r"serpapi.*\b401\b|\b401\b.*serpapi",
          "SerpAPI rejected the API key. Check SERPAPI_KEY in backend/.env."),
         (r"serpapi.*\b429\b|\b429\b.*serpapi",

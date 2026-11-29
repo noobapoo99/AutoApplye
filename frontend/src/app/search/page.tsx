@@ -5,7 +5,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } f
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import useSWR, { useSWRConfig } from "swr";
 import { isAxiosError } from "axios";
-import { AlertTriangle, ArrowRight, CheckCircle2, EyeOff, Loader2, Play, Search, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, EyeOff, Loader2, MapPin, Play, Search, X } from "lucide-react";
 
 import {
   dismissResults,
@@ -41,9 +41,35 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function SearchForm({ initialQuery, onSearched }: { initialQuery: string; onSearched: (runId: string) => void }) {
+const LOCATION_KEY = "autoapply.searchLocation";
+
+/** Location of a search run, if one was given. */
+const runLocation = (run?: { params: Record<string, unknown> | null } | null) =>
+  typeof run?.params?.location === "string" ? (run.params.location as string) : "";
+
+function SearchForm({
+  initialQuery,
+  initialLocation,
+  onSearched,
+}: {
+  initialQuery: string;
+  initialLocation: string;
+  onSearched: (runId: string) => void;
+}) {
   const [query, setQuery] = useState(initialQuery);
+  const [location, setLocation] = useState(initialLocation);
   const [count, setCount] = useState(10);
+
+  // With no search selected, start from the last location used in this browser.
+  useEffect(() => {
+    if (initialLocation) return;
+    try {
+      const saved = window.localStorage.getItem(LOCATION_KEY);
+      if (saved) setLocation(saved);
+    } catch {
+      /* storage unavailable */
+    }
+  }, [initialLocation]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,7 +79,12 @@ function SearchForm({ initialQuery, onSearched }: { initialQuery: string; onSear
     setSubmitting(true);
     setError(null);
     try {
-      const { pipeline_id } = await triggerJobSearch(query.trim(), count);
+      const { pipeline_id } = await triggerJobSearch(query.trim(), count, location);
+      try {
+        window.localStorage.setItem(LOCATION_KEY, location.trim());
+      } catch {
+        /* storage unavailable */
+      }
       onSearched(pipeline_id);
     } catch (err) {
       setError(errorMessage(err));
@@ -72,6 +103,17 @@ function SearchForm({ initialQuery, onSearched }: { initialQuery: string; onSear
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Role or keywords, e.g. Python backend engineer"
+            className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2.5 pl-9 pr-3 text-sm text-white placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+          />
+        </label>
+        <label className="relative sm:w-64">
+          <span className="sr-only">Location</span>
+          <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" aria-hidden />
+          <input
+            value={location}
+            onChange={(e) => setLocation(e.target.value)}
+            placeholder="Location, e.g. Bengaluru, India or Remote"
+            maxLength={100}
             className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2.5 pl-9 pr-3 text-sm text-white placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
           />
         </label>
@@ -101,7 +143,7 @@ function SearchForm({ initialQuery, onSearched }: { initialQuery: string; onSear
         </div>
       </div>
       <p className="mt-2 text-xs text-zinc-500">
-        Shows LinkedIn listings in a few seconds. Nothing is scraped, tailored or applied to until you start it.
+        Shows job postings from Google Jobs in a few seconds. Nothing is scraped, tailored or applied to until you start it.
       </p>
       {error && (
         <p className="mt-2 flex items-center gap-1.5 text-sm text-red-300">
@@ -145,7 +187,10 @@ function RecentSearches({
                   : "border-transparent hover:border-zinc-800 hover:bg-zinc-900"
               }`}
             >
-              <p className="truncate text-sm font-medium text-zinc-100">{run.query}</p>
+              <p className="truncate text-sm font-medium text-zinc-100">
+                {run.query}
+                {runLocation(run) && <span className="font-normal text-zinc-400"> · {runLocation(run)}</span>}
+              </p>
               <p className="mt-0.5 truncate text-xs text-zinc-400">
                 {searching
                   ? "Searching…"
@@ -252,7 +297,10 @@ function Results({ run, onSearchAgain }: { run: RunDetail; onSearchAgain: () => 
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="break-words text-xl font-semibold text-white">“{run.query}”</h2>
+          <h2 className="break-words text-xl font-semibold text-white">
+            “{run.query}”
+            {runLocation(run) && <span className="font-normal text-zinc-400"> in {runLocation(run)}</span>}
+          </h2>
           <p className="mt-1 text-sm text-zinc-400">
             <span title={fullTime(run.created_at)}>Searched {timeAgo(run.created_at)}</span>
             {!searching && run.search.state !== "failed" && (
@@ -276,7 +324,7 @@ function Results({ run, onSearchAgain }: { run: RunDetail; onSearchAgain: () => 
       {searching ? (
         <div aria-busy className="space-y-2">
           <p className="flex items-center gap-2 text-sm text-zinc-400">
-            <Loader2 className="h-4 w-4 animate-spin text-sky-400" aria-hidden /> Searching LinkedIn listings…
+            <Loader2 className="h-4 w-4 animate-spin text-sky-400" aria-hidden /> Searching Google Jobs…
           </p>
           {Array.from({ length: 4 }).map((_, i) => (
             <div key={i} className="h-24 animate-pulse rounded-xl bg-zinc-900" />
@@ -472,7 +520,12 @@ function SearchView() {
         </p>
       </header>
 
-      <SearchForm key={run.data?.query ?? "new"} initialQuery={run.data?.query ?? ""} onSearched={onSearched} />
+      <SearchForm
+        key={`${run.data?.query ?? "new"}|${runLocation(run.data)}`}
+        initialQuery={run.data?.query ?? ""}
+        initialLocation={runLocation(run.data)}
+        onSearched={onSearched}
+      />
 
       <div className="grid flex-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
         <aside className="min-w-0 rounded-2xl border border-zinc-800 bg-zinc-900/30 p-2">
@@ -505,7 +558,7 @@ function SearchView() {
               run={run.data}
               onSearchAgain={() =>
                 run.data?.query &&
-                triggerJobSearch(run.data.query, Number(run.data.params?.max_jobs) || 10)
+                triggerJobSearch(run.data.query, Number(run.data.params?.max_jobs) || 10, runLocation(run.data))
                   .then(({ pipeline_id }) => onSearched(pipeline_id))
                   .catch(() => run.mutate())
               }

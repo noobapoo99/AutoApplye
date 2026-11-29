@@ -42,7 +42,7 @@ async def search_jobs(
         pipeline_id,
         kind="search",
         query=request.query,
-        params={"max_jobs": request.max_jobs},
+        params={"max_jobs": request.max_jobs, **({"location": request.location} if request.location else {})},
     )
 
     async def run_pipeline() -> None:
@@ -67,6 +67,7 @@ async def search_jobs(
             result = await scout.run(
                 {
                     "search_query": request.query,
+                    "location": request.location,
                     "job_id": pipeline_id,
                     "run_id": pipeline_id,
                 }

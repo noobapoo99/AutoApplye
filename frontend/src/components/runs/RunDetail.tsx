@@ -194,6 +194,7 @@ export function RunDetail({
   const tone = RUN_STATUS[run.status];
   const params = run.params ?? {};
   const meta = [
+    typeof params.location === "string" && `in ${params.location}`,
     typeof params.max_jobs === "number" &&
       `up to ${params.max_jobs} ${run.kind === "search" ? "listing" : "job"}${params.max_jobs === 1 ? "" : "s"}`,
   ].filter(Boolean);

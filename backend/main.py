@@ -24,6 +24,7 @@ from api.router_stats import router as stats_router
 from api.router_user import router as user_router
 from core.config import get_settings
 from core.queue import queue_manager
+from core.redaction import configure_logging_redaction
 from core.tracking import API, FAILED, record_event
 from core.websocket import redis_event_listener, ws_manager
 from db.models import init_db
@@ -31,6 +32,7 @@ from db.models import init_db
 # Logging setup
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=getattr(logging, get_settings().log_level.upper(), logging.INFO))
+configure_logging_redaction()  # keep API keys out of logs
 settings = get_settings()
 
 APP_VERSION = "1.0.0"
