@@ -56,6 +56,8 @@ export interface FlaggedJob {
   flagged_reason: string | null;
   hallucination_score: number | null;
   resume_version_id: string | null;
+  /** The job's apply page (or posting), for applying by hand. */
+  apply_url?: string | null;
   last_updated: string | null;
 }
 

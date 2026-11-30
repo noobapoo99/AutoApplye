@@ -73,7 +73,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (142 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (147 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
@@ -88,8 +88,9 @@ new columns on existing tables won't appear automatically.
   clones must re-clone.
 
 ## Open items / ideas
-- Not yet run end-to-end with real services past search: scrape → research →
-  resume → apply (a live search with Google Jobs works).
+- Ran end-to-end once (Barclays, Workday, 2026-11-30): scrape → research → resume
+  work; apply stops at Workday's sign-in/create-account wall. Jobs the bot can't
+  submit go to Flagged with the reason and an "Apply page" link.
 - With measured scores, the 0.65 flag threshold may need tuning.
 - Fact-check ("hallucination") LLM call runs at research/resume/apply/gmail —
   cost; could be limited to the resume stage (user decision).

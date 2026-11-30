@@ -1,5 +1,5 @@
 import { FlaggedJob, ApplicationStatus } from '@/types';
-import { AlertCircle, Loader2, RefreshCw, CheckCircle, FileText } from 'lucide-react';
+import { AlertCircle, Loader2, RefreshCw, CheckCircle, FileText, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
 import { rerunApplicationPipeline, updateApplicationStatus, getResumeUrl } from '@/lib/api';
 
@@ -150,10 +150,21 @@ export default function FlaggedJobCard({ job, onDecision, onDismiss }: FlaggedJo
         </div>
 
         <div className="flex gap-2">
+          {job.apply_url && (
+            <a
+              href={job.apply_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open the job's apply page to apply by hand"
+              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg px-4 py-2 text-sm font-semibold flex items-center gap-2 transition-all border border-zinc-700"
+            >
+              <ExternalLink size={16} className="text-amber-500" />
+              Apply page
+            </a>
+          )}
           {job.resume_version_id && (
             <a
               href={getResumeUrl(job.resume_version_id)}
-              // Wait, FlaggedJob should probably have resume_version_id. Let's check the type again.
               target="_blank"
               rel="noopener noreferrer"
               className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg px-4 py-2 text-sm font-semibold flex items-center gap-2 transition-all border border-zinc-700"

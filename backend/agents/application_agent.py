@@ -93,6 +93,11 @@ class BaseApplicationTemplate:
         user_data: dict[str, Any],
         resume_path: str,
     ) -> dict[str, Any]:
+        # What the page offered before we touched it, to explain a failure.
+        form_inputs = len(await page.query_selector_all(
+            'input:not([type="hidden"]), textarea, select'
+        ))
+        page_text = await self._page_text(page)
         filled_fields = await self.fill_personal_info(page, user_data)
         resume_uploaded = await self.upload_resume(page, resume_path)
         custom_fields_filled = await self.fill_custom_fields(page, user_data)
@@ -101,6 +106,8 @@ class BaseApplicationTemplate:
 
         return {
             "ats_type": self.ats_type,
+            "form_inputs_found": form_inputs,
+            "page_text_excerpt": page_text[:400],
             "filled_fields": self._dedupe_preserve_order(filled_fields),
             "resume_uploaded": resume_uploaded,
             "custom_fields_filled": self._dedupe_preserve_order(custom_fields_filled),
@@ -191,6 +198,13 @@ class BaseApplicationTemplate:
         if page_text:
             return "No confirmation keywords detected in page text.", False
         return "Page text was empty after submission attempt.", False
+
+    @staticmethod
+    async def _page_text(page: Page) -> str:
+        try:
+            return (await page.evaluate("document.body ? document.body.innerText : ''") or "").strip()
+        except Exception:
+            return ""
 
     @staticmethod
     async def _fill_first_available(
@@ -335,6 +349,27 @@ class GreenhouseTemplate(BaseApplicationTemplate):
         return self._dedupe_preserve_order(filled_fields)
 
 
+_LOGIN_WORDS = ("sign in", "log in", "login", "create account", "create an account")
+
+
+def describe_apply_outcome(form_fill_result: dict[str, Any] | None) -> str:
+    """A plain reason an application wasn't submitted, from what the form filler saw."""
+    r = form_fill_result or {}
+    text = str(r.get("page_text_excerpt") or "").lower()
+    site = {"workday": "Workday", "greenhouse": "Greenhouse"}.get(str(r.get("ats_type")), "The site")
+    filled = len(r.get("filled_fields") or []) + len(r.get("custom_fields_filled") or [])
+    if not r.get("form_inputs_found") and not filled and not r.get("resume_uploaded"):
+        if any(word in text for word in _LOGIN_WORDS):
+            return (f"{site} asks you to sign in or create an account before applying, "
+                    "so it can't be done automatically. Apply on the site, then mark it applied.")
+        return ("No application form on the apply page (it may need a click-through or a login). "
+                "Apply on the site, then mark it applied.")
+    if not r.get("submitted"):
+        return (f"Filled {filled} field(s){' and uploaded the resume' if r.get('resume_uploaded') else ''} "
+                "but found no submit button (the form likely has more steps). Finish it on the site.")
+    return "Clicked submit but the page showed no confirmation. Check on the site whether it went through."
+
+
 def detect_ats(url: str) -> BaseApplicationTemplate:
     normalized_url = url.lower()
     if "myworkday" in normalized_url or "workday" in normalized_url:
@@ -457,6 +492,7 @@ class ApplicationAgent(BaseAgent):
                 "company_name": company_name,
                 "role_title": role_title,
                 "apply_url": apply_url,
+                "error": None if success else describe_apply_outcome(form_fill_result),
                 "applied_at": (
                     datetime.now(UTC).isoformat() if success else None
                 ),
@@ -583,9 +619,15 @@ class ApplicationAgent(BaseAgent):
 
             job_id = result.get("job_id")
             success = bool(result.get("success"))
+            # Not submitted for a reason a person must handle (login wall, unknown
+            # form): send it to the Flagged page with that reason. Transient waits
+            # (rate limit, duplicate delivery) keep the old status.
+            needs_person = not success and result.get("error") not in (None, "rate_limited", "duplicate_in_progress")
             if job_id:
                 status = (
-                    ApplicationStatus.applied if success else ApplicationStatus.applying
+                    ApplicationStatus.applied if success
+                    else ApplicationStatus.flagged_human if needs_person
+                    else ApplicationStatus.applying
                 )
                 applied_at = None
                 if success:
@@ -599,6 +641,7 @@ class ApplicationAgent(BaseAgent):
                     status,
                     applied_at=applied_at,
                     form_fill_result=result.get("form_fill_result"),
+                    flagged_reason=f"Not applied: {result['error']}" if needs_person else None,
                 )
         except Exception as exc:
             logger.exception("Failed to persist application status to DB: %s", exc)
@@ -683,6 +726,7 @@ class ApplicationAgent(BaseAgent):
 
 __all__ = [
     "ApplicationAgent",
+    "describe_apply_outcome",
     "BaseApplicationTemplate",
     "GreenhouseTemplate",
     "WorkdayTemplate",

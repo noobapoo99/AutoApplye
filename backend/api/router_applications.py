@@ -61,6 +61,7 @@ async def get_flagged_applications() -> list[dict[str, Any]]:
         applications = (
             await session.scalars(
                 select(Application)
+                .options(selectinload(Application.job))
                 .where(Application.status == ApplicationStatus.flagged_human)
                 .order_by(Application.last_updated.desc())
             )
@@ -77,6 +78,10 @@ async def get_flagged_applications() -> list[dict[str, Any]]:
                 "flagged_reason": application.flagged_reason,
                 "hallucination_score": application.hallucination_score,
                 "resume_version_id": application.resume_version_id,
+                "apply_url": (
+                    (application.job.external_apply_url or application.job.source_url)
+                    if application.job else None
+                ),
                 "last_updated": serialize_datetime(application.last_updated),
             }
             for application in applications

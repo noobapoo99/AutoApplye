@@ -265,6 +265,7 @@ async def update_application_status(
     status: ApplicationStatus,
     applied_at: datetime | None = None,
     form_fill_result: dict[str, Any] | None = None,
+    flagged_reason: str | None = None,
 ) -> None:
     """Update an Application's status after the application agent runs."""
     async with AsyncSessionLocal() as session:
@@ -282,6 +283,8 @@ async def update_application_status(
             application.applied_at = applied_at
         if form_fill_result is not None:
             application.form_fill_result = form_fill_result
+        if flagged_reason:
+            application.flagged_reason = flagged_reason
 
         # Also update parent Job row
         job = await session.get(Job, job_id)
