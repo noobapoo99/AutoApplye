@@ -7,7 +7,7 @@ import httpx
 
 from agents.base import AgentFactory, BaseAgent
 from core.config import get_settings
-from core.listings import parse_google_jobs
+from core.listings import parse_google_jobs, within_experience
 from core.llm import with_exponential_backoff
 from core.redis_client import cache_get, cache_set, make_cache_key
 from core.tracking import SEARCH, StageTracker
@@ -17,6 +17,16 @@ settings = get_settings()
 SERPAPI_CACHE_TTL_SECONDS = 3600
 GOOGLE_JOBS_PAGE_SIZE = 10
 GOOGLE_JOBS_MAX_PAGES = 5  # caps SerpAPI credits per search
+
+
+def experience_range_label(min_years: int | None, max_years: int | None) -> str:
+    if min_years is not None and max_years is not None:
+        return f"{min_years}–{max_years} yrs"
+    if min_years is not None:
+        return f"{min_years}+ yrs"
+    if max_years is not None:
+        return f"up to {max_years} yrs"
+    return "any experience"
 
 
 REMOTE_WORDS = {"remote", "anywhere", "work from home", "wfh"}
@@ -63,7 +73,7 @@ class JDScoutAgent(BaseAgent):
         return f"Searching Google Jobs for \"{query}\"{where} (up to {self.max_jobs} listings)"
 
     def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
-        found = len(result.get("listings") or [])
+        found = len(result.get("listings") or []) + int(result.get("hidden_experience") or 0)
         new = int(result.get("new") or 0)
         hidden = int(result.get("hidden_dismissed") or 0)
         already = int(result.get("already_started") or 0)
@@ -73,6 +83,9 @@ class JDScoutAgent(BaseAgent):
             return
 
         extras = []
+        hidden_exp = int(result.get("hidden_experience") or 0)
+        if hidden_exp:
+            extras.append(f"{hidden_exp} hidden: experience outside {result.get('experience_range')}")
         if already:
             extras.append(f"{already} already started")
         if hidden:
@@ -88,9 +101,23 @@ class JDScoutAgent(BaseAgent):
     async def process(self, payload: Any) -> dict[str, Any]:
         """Quick search: listing previews only. Nothing is scraped or queued here."""
         query = self._resolve_query(payload)
-        location = payload.get("location") if isinstance(payload, dict) else None
-        listings = await self._search_listings(query, self.max_jobs, location)
-        return {"listings": listings, "query": query}
+        payload = payload if isinstance(payload, dict) else {}
+        listings = await self._search_listings(query, self.max_jobs, payload.get("location"))
+        min_exp, max_exp = payload.get("min_experience"), payload.get("max_experience")
+        kept = [
+            listing for listing in listings
+            if within_experience(listing.get("experience"), min_exp, max_exp)
+        ]
+        for rank, listing in enumerate(kept, start=1):
+            listing["rank"] = rank
+        hidden = len(listings) - len(kept)
+        listings = kept
+        return {
+            "listings": listings,
+            "query": query,
+            "hidden_experience": hidden,
+            "experience_range": experience_range_label(min_exp, max_exp),
+        }
 
     async def emit_result(
         self,

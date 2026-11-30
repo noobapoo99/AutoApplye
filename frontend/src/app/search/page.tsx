@@ -43,6 +43,28 @@ function errorMessage(err: unknown): string {
 
 const LOCATION_KEY = "autoapply.searchLocation";
 
+const EXPERIENCE_KEY = "autoapply.searchExperience";
+
+type Experience = { min: number | null; max: number | null };
+
+const toYears = (value: unknown): number | null =>
+  typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : null;
+
+/** Experience range of a search run, if one was given. */
+const runExperience = (run?: { params: Record<string, unknown> | null } | null): Experience => ({
+  min: toYears(run?.params?.min_experience),
+  max: toYears(run?.params?.max_experience),
+});
+
+const experienceLabel = ({ min, max }: Experience): string =>
+  min !== null && max !== null
+    ? `${min}–${max} yrs`
+    : min !== null
+      ? `${min}+ yrs`
+      : max !== null
+        ? `up to ${max} yrs`
+        : "";
+
 /** Location of a search run, if one was given. */
 const runLocation = (run?: { params: Record<string, unknown> | null } | null) =>
   typeof run?.params?.location === "string" ? (run.params.location as string) : "";
@@ -50,38 +72,54 @@ const runLocation = (run?: { params: Record<string, unknown> | null } | null) =>
 function SearchForm({
   initialQuery,
   initialLocation,
+  initialExperience,
   onSearched,
 }: {
   initialQuery: string;
   initialLocation: string;
+  initialExperience: Experience;
   onSearched: (runId: string) => void;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [location, setLocation] = useState(initialLocation);
+  const [minExp, setMinExp] = useState(initialExperience.min?.toString() ?? "");
+  const [maxExp, setMaxExp] = useState(initialExperience.max?.toString() ?? "");
   const [count, setCount] = useState(10);
 
   // With no search selected, start from the last location used in this browser.
   useEffect(() => {
-    if (initialLocation) return;
+    if (initialLocation || initialExperience.min !== null || initialExperience.max !== null) return;
     try {
       const saved = window.localStorage.getItem(LOCATION_KEY);
       if (saved) setLocation(saved);
+      const exp = JSON.parse(window.localStorage.getItem(EXPERIENCE_KEY) || "null");
+      if (exp) {
+        setMinExp(exp.min ?? "");
+        setMaxExp(exp.max ?? "");
+      }
     } catch {
-      /* storage unavailable */
+      /* storage unavailable or bad value */
     }
-  }, [initialLocation]);
+  }, [initialLocation, initialExperience.min, initialExperience.max]);
+
+  const experience: Experience = { min: toYears(minExp), max: toYears(maxExp) };
+  const experienceError =
+    experience.min !== null && experience.max !== null && experience.min > experience.max
+      ? "Min experience can't be more than max."
+      : null;
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!query.trim()) return;
+    if (!query.trim() || experienceError) return;
     setSubmitting(true);
     setError(null);
     try {
-      const { pipeline_id } = await triggerJobSearch(query.trim(), count, location);
+      const { pipeline_id } = await triggerJobSearch(query.trim(), count, location, experience);
       try {
         window.localStorage.setItem(LOCATION_KEY, location.trim());
+        window.localStorage.setItem(EXPERIENCE_KEY, JSON.stringify({ min: minExp, max: maxExp }));
       } catch {
         /* storage unavailable */
       }
@@ -117,6 +155,36 @@ function SearchForm({
             className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2.5 pl-9 pr-3 text-sm text-white placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
           />
         </label>
+        <fieldset className="flex items-center gap-1.5 text-sm text-zinc-400">
+          <legend className="sr-only">Years of experience the job asks for</legend>
+          <span className="whitespace-nowrap" title="Keeps jobs whose minimum experience requirement is in this range">
+            Exp
+          </span>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={30}
+            value={minExp}
+            onChange={(e) => setMinExp(e.target.value)}
+            placeholder="min"
+            aria-label="Minimum years of experience"
+            className="w-16 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+          />
+          <span aria-hidden>–</span>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={30}
+            value={maxExp}
+            onChange={(e) => setMaxExp(e.target.value)}
+            placeholder="max"
+            aria-label="Maximum years of experience"
+            className="w-16 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+          />
+          <span>yrs</span>
+        </fieldset>
         <div className="flex gap-3">
           <label className="flex items-center gap-2 text-sm text-zinc-400">
             Show
@@ -134,7 +202,7 @@ function SearchForm({
           </label>
           <button
             type="submit"
-            disabled={submitting || !query.trim()}
+            disabled={submitting || !query.trim() || !!experienceError}
             className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-sky-500 disabled:opacity-50 sm:flex-none"
           >
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Search className="h-4 w-4" aria-hidden />}
@@ -144,7 +212,9 @@ function SearchForm({
       </div>
       <p className="mt-2 text-xs text-zinc-500">
         Shows job postings from Google Jobs in a few seconds. Nothing is scraped, tailored or applied to until you start it.
+        Experience filters on what each posting asks for; postings that don't say are kept.
       </p>
+      {experienceError && <p className="mt-1 text-sm text-amber-300">{experienceError}</p>}
       {error && (
         <p className="mt-2 flex items-center gap-1.5 text-sm text-red-300">
           <AlertTriangle className="h-4 w-4" aria-hidden /> Search failed: {error}
@@ -190,6 +260,9 @@ function RecentSearches({
               <p className="truncate text-sm font-medium text-zinc-100">
                 {run.query}
                 {runLocation(run) && <span className="font-normal text-zinc-400"> · {runLocation(run)}</span>}
+                {experienceLabel(runExperience(run)) && (
+                  <span className="font-normal text-zinc-400"> · {experienceLabel(runExperience(run))}</span>
+                )}
               </p>
               <p className="mt-0.5 truncate text-xs text-zinc-400">
                 {searching
@@ -300,6 +373,9 @@ function Results({ run, onSearchAgain }: { run: RunDetail; onSearchAgain: () => 
           <h2 className="break-words text-xl font-semibold text-white">
             “{run.query}”
             {runLocation(run) && <span className="font-normal text-zinc-400"> in {runLocation(run)}</span>}
+            {experienceLabel(runExperience(run)) && (
+              <span className="font-normal text-zinc-400"> · {experienceLabel(runExperience(run))} experience</span>
+            )}
           </h2>
           <p className="mt-1 text-sm text-zinc-400">
             <span title={fullTime(run.created_at)}>Searched {timeAgo(run.created_at)}</span>
@@ -512,7 +588,7 @@ function SearchView() {
   );
 
   return (
-    <div className="flex min-h-screen flex-col gap-4 bg-zinc-950 p-4 text-white sm:p-6">
+    <div className="flex min-h-full flex-col gap-4 bg-zinc-950 p-4 text-white sm:p-6">
       <header>
         <h1 className="text-xl font-bold">Find jobs</h1>
         <p className="text-sm text-zinc-400">
@@ -521,9 +597,10 @@ function SearchView() {
       </header>
 
       <SearchForm
-        key={`${run.data?.query ?? "new"}|${runLocation(run.data)}`}
+        key={`${run.data?.query ?? "new"}|${runLocation(run.data)}|${experienceLabel(runExperience(run.data))}`}
         initialQuery={run.data?.query ?? ""}
         initialLocation={runLocation(run.data)}
+        initialExperience={runExperience(run.data)}
         onSearched={onSearched}
       />
 
@@ -532,7 +609,7 @@ function SearchView() {
           <h2 className="px-2 pb-2 pt-1 text-xs font-semibold uppercase tracking-wider text-zinc-500">
             Recent searches
           </h2>
-          <div className="max-h-[40vh] overflow-y-auto lg:max-h-[calc(100vh-280px)]">
+          <div className="max-h-[40vh] overflow-y-auto lg:max-h-[55vh]">
             {runs.data ? (
               <RecentSearches runs={searches} selectedId={selectedId} onSelect={select} />
             ) : runs.error ? (
@@ -558,7 +635,12 @@ function SearchView() {
               run={run.data}
               onSearchAgain={() =>
                 run.data?.query &&
-                triggerJobSearch(run.data.query, Number(run.data.params?.max_jobs) || 10, runLocation(run.data))
+                triggerJobSearch(
+                  run.data.query,
+                  Number(run.data.params?.max_jobs) || 10,
+                  runLocation(run.data),
+                  runExperience(run.data),
+                )
                   .then(({ pipeline_id }) => onSearched(pipeline_id))
                   .catch(() => run.mutate())
               }
@@ -573,7 +655,7 @@ function SearchView() {
 export default function SearchPage() {
   // useSearchParams needs a Suspense boundary for static rendering.
   return (
-    <Suspense fallback={<div className="min-h-screen bg-zinc-950" />}>
+    <Suspense fallback={<div className="min-h-full bg-zinc-950" />}>
       <SearchView />
     </Suspense>
   );

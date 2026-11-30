@@ -23,7 +23,6 @@ export const api = axios.create({
 type ReviewDecision = "proceed" | "skip";
 export type StrategyName =
   | "keyword_injection"
-  | "summary_rewrite"
   | "skills_reorder"
   | (string & {});
 
@@ -80,6 +79,7 @@ export async function triggerJobSearch(
   query: string,
   max_jobs = 10,
   location?: string | null,
+  experience?: { min: number | null; max: number | null },
 ): Promise<{ pipeline_id: string }> {
   const { data } = await api.post<{
     pipeline_id: string;
@@ -89,6 +89,8 @@ export async function triggerJobSearch(
     query,
     max_jobs,
     location: location?.trim() || null,
+    min_experience: experience?.min ?? null,
+    max_experience: experience?.max ?? null,
   });
 
   return { pipeline_id: data.pipeline_id };

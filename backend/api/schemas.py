@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class SearchJobsRequest(BaseModel):
@@ -9,6 +9,10 @@ class SearchJobsRequest(BaseModel):
     max_jobs: int = Field(10, ge=1, le=50)
     # Where to look, e.g. "Bengaluru, India" or "Remote". Empty = Google's guess.
     location: str | None = Field(None, max_length=100)
+    # Keep postings whose minimum experience requirement is in this range
+    # (years, inclusive). Postings that don't state one are always kept.
+    min_experience: int | None = Field(None, ge=0, le=30)
+    max_experience: int | None = Field(None, ge=0, le=30)
     # Deprecated: the resume strategy is chosen when starting jobs
     # (POST /api/jobs/results/start). Accepted for older clients, ignored.
     strategy: str | None = None
@@ -20,6 +24,16 @@ class SearchJobsRequest(BaseModel):
         if not value:
             raise ValueError("query must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def _check_experience_range(self) -> "SearchJobsRequest":
+        if (
+            self.min_experience is not None
+            and self.max_experience is not None
+            and self.min_experience > self.max_experience
+        ):
+            raise ValueError("min_experience must not be greater than max_experience")
+        return self
 
     @field_validator("location")
     @classmethod

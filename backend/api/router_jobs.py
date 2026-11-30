@@ -42,7 +42,18 @@ async def search_jobs(
         pipeline_id,
         kind="search",
         query=request.query,
-        params={"max_jobs": request.max_jobs, **({"location": request.location} if request.location else {})},
+        params={
+            "max_jobs": request.max_jobs,
+            **{
+                key: value
+                for key, value in (
+                    ("location", request.location),
+                    ("min_experience", request.min_experience),
+                    ("max_experience", request.max_experience),
+                )
+                if value is not None
+            },
+        },
     )
 
     async def run_pipeline() -> None:
@@ -68,6 +79,8 @@ async def search_jobs(
                 {
                     "search_query": request.query,
                     "location": request.location,
+                    "min_experience": request.min_experience,
+                    "max_experience": request.max_experience,
                     "job_id": pipeline_id,
                     "run_id": pipeline_id,
                 }

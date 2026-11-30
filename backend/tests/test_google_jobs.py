@@ -32,7 +32,7 @@ def test_parse_google_job():
     assert (listing["role_title"], listing["company_name"], listing["location"]) == (
         "Software Engineer II", "Stripe", "Dublin, Ireland",
     )
-    assert listing["snippet"].startswith("Full-time · Posted 3 days ago · €90K–€120K · via LinkedIn — Build payment")
+    assert listing["snippet"].startswith("Experience not stated · Full-time · Posted 3 days ago · €90K–€120K · via LinkedIn — Build payment")
     assert len(listing["snippet"]) < 520
     assert listing["url_key"] == job_key("software engineer ii", "STRIPE", "Dublin,  Ireland")
 

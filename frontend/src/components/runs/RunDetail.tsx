@@ -195,6 +195,8 @@ export function RunDetail({
   const params = run.params ?? {};
   const meta = [
     typeof params.location === "string" && `in ${params.location}`,
+    (typeof params.min_experience === "number" || typeof params.max_experience === "number") &&
+      `experience ${params.min_experience ?? 0}–${params.max_experience ?? "any"} yrs`,
     typeof params.max_jobs === "number" &&
       `up to ${params.max_jobs} ${run.kind === "search" ? "listing" : "job"}${params.max_jobs === 1 ? "" : "s"}`,
   ].filter(Boolean);
