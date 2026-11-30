@@ -123,3 +123,83 @@ def test_scrape_worker_is_wired_up():
 
     assert worker.QUEUE_MAP["scrape"] == "jd.scrape"
     assert "scrape" in AgentFactory.available() and "scrape" in WORKER_TYPES
+
+
+class SlowPage:
+    """A page whose text appears a few polls after load, like Workday."""
+
+    def __init__(self, texts):
+        self.texts = list(texts)
+
+    async def evaluate(self, _script):
+        return self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
+
+    async def wait_for_timeout(self, _ms):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_scraper_waits_until_the_posting_has_rendered():
+    from agents.scrape_agent import JobScrapeAgent
+
+    posting = "Software Engineer - AI. " * 40
+    text = await JobScrapeAgent._wait_for_text(SlowPage(["", "", "Loading", posting, posting]))
+    assert text == posting
+
+
+@pytest.mark.asyncio
+async def test_page_without_job_text_fails_the_scrape(monkeypatch, tmp_path):
+    from agents import scrape_agent
+
+    class FakeBrowser:
+        async def new_page(self):
+            return FakePage()
+
+        async def close(self):
+            pass
+
+    class FakePage(SlowPage):
+        def __init__(self):
+            super().__init__([""])
+
+        async def goto(self, *a, **k):
+            pass
+
+        async def screenshot(self, path, **k):
+            open(path, "wb").close()
+
+        async def eval_on_selector_all(self, *a):
+            return []
+
+        async def close(self):
+            pass
+
+    class FakePlaywright:
+        async def __aenter__(self):
+            return type("P", (), {"chromium": type("C", (), {"launch": staticmethod(_launch)})()})()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def _launch(**_):
+        return FakeBrowser()
+
+    monkeypatch.setattr(scrape_agent, "async_playwright", lambda: FakePlaywright())
+    monkeypatch.setattr(scrape_agent, "SCREENSHOT_DIR", tmp_path)
+    monkeypatch.setattr(scrape_agent.JobScrapeAgent, "_ocr_screenshot", staticmethod(lambda _p: ""))
+    agent = scrape_agent.JobScrapeAgent(llm=object(), scorer=object())
+    with pytest.raises(ValueError, match="no job posting text"):
+        await agent._scrape_page("https://example.com/job", "j1")
+
+
+@pytest.mark.asyncio
+async def test_preview_replaces_unknown_placeholders(monkeypatch):
+    from agents import scrape_agent
+
+    async def placeholder_page(self, url, job_id):
+        return {"job_id": job_id, "company_name": "Unknown Company", "role_title": "Unknown Role"}
+
+    monkeypatch.setattr(scrape_agent.JobScrapeAgent, "_scrape_page", placeholder_page)
+    agent = scrape_agent.JobScrapeAgent(llm=object(), scorer=object())
+    job = await agent.process({"job_id": "j1", "url": "u", "company_name": "Barclays", "role_title": "AI Engineer"})
+    assert job["company_name"] == "Barclays" and job["role_title"] == "AI Engineer"

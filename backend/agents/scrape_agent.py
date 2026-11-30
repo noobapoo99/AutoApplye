@@ -39,6 +39,16 @@ STRUCTURED_SCHEMA_DEFAULTS = {
 }
 # Fields the search preview already knows; used if extraction comes up empty.
 PREVIEW_FIELDS = ("company_name", "role_title", "location")
+# What extraction writes when it finds nothing; the search preview is better.
+PLACEHOLDERS = {"unknown company", "unknown role"}
+
+# Many career sites (Workday, Greenhouse, ...) render the posting with
+# JavaScript seconds after the page loads. Wait until the text has arrived and
+# stopped growing, up to this long.
+RENDER_TIMEOUT_MS = 20_000
+RENDER_POLL_MS = 500
+# Less text than this isn't a job posting: fail instead of tailoring to nothing.
+MIN_JOB_TEXT_CHARS = 200
 
 
 @AgentFactory.register("scrape")
@@ -63,7 +73,8 @@ class JobScrapeAgent(BaseAgent):
         url, job_id = str(payload["url"]), str(payload["job_id"])
         job = await self._scrape_page(url, job_id)
         for key in PREVIEW_FIELDS:
-            if not job.get(key) and payload.get(key):
+            current = str(job.get(key) or "").strip()
+            if (not current or current.lower() in PLACEHOLDERS) and payload.get(key):
                 job[key] = payload[key]
         return job
 
@@ -104,9 +115,8 @@ class JobScrapeAgent(BaseAgent):
                 browser = await playwright.chromium.launch(headless=True)
                 page = await browser.new_page()
                 await page.goto(url, wait_until="domcontentloaded")
-                await page.wait_for_timeout(2000)
+                dom_text = await self._wait_for_text(page)
                 await page.screenshot(path=str(screenshot_path), full_page=True)
-                dom_text = await page.evaluate("document.body.innerText")
                 external_apply_url = await self._find_apply_url(page)
         except Exception:
             logger.exception("Failed to scrape job from %s", url)
@@ -125,6 +135,12 @@ class JobScrapeAgent(BaseAgent):
 
         try:
             ocr_text = await asyncio.to_thread(self._ocr_screenshot, screenshot_path)
+            if len(dom_text.strip()) + len(ocr_text.strip()) < MIN_JOB_TEXT_CHARS:
+                raise ValueError(
+                    f"The page had no job posting text ({len(dom_text.strip())} characters after "
+                    f"{RENDER_TIMEOUT_MS // 1000}s). It may need a login, block automated browsers, "
+                    "or the posting may be closed."
+                )
             combined_text = self._combine_text(dom_text, ocr_text)
             structured = await self._extract_structured(combined_text, url)
 
@@ -144,6 +160,18 @@ class JobScrapeAgent(BaseAgent):
         except Exception:
             logger.exception("Failed post-processing scraped job from %s", url)
             raise
+
+    @staticmethod
+    async def _wait_for_text(page: Page) -> str:
+        """The page's text once it has rendered: long enough and no longer growing."""
+        text, previous = "", -1
+        for _ in range(RENDER_TIMEOUT_MS // RENDER_POLL_MS):
+            text = await page.evaluate("document.body ? document.body.innerText : ''") or ""
+            if len(text.strip()) >= MIN_JOB_TEXT_CHARS and len(text) == previous:
+                break
+            previous = len(text)
+            await page.wait_for_timeout(RENDER_POLL_MS)
+        return text
 
     async def _find_apply_url(self, page: Page) -> str | None:
         anchors = await page.eval_on_selector_all(
