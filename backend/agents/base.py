@@ -13,8 +13,10 @@ from core.websocket import ws_manager
 
 logger = logging.getLogger(__name__)
 
-# Payload keys every agent passes on to the next stage unchanged.
-CARRY_FORWARD_KEYS = ("run_id", "strategy")
+# Payload keys every agent passes on to the next stage unchanged: the run and
+# resume strategy, and the links Scrape found (Apply needs the apply link, and
+# Research builds a fresh message that would otherwise drop them).
+CARRY_FORWARD_KEYS = ("run_id", "strategy", "source_url", "external_apply_url", "location")
 
 
 class BaseAgent(ABC):
@@ -91,8 +93,8 @@ class BaseAgent(ABC):
         )
 
         result = await self.process(payload)
-        # Carry per-job choices downstream: the run id (so the next stage joins
-        # the same run) and the resume strategy (used by the resume stage).
+        # Carry per-job facts downstream: the run id (so the next stage joins the
+        # same run), the resume strategy, and the posting/apply links.
         for key in CARRY_FORWARD_KEYS:
             if payload_dict.get(key):
                 result.setdefault(key, payload_dict[key])

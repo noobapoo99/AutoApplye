@@ -203,3 +203,32 @@ async def test_preview_replaces_unknown_placeholders(monkeypatch):
     agent = scrape_agent.JobScrapeAgent(llm=object(), scorer=object())
     job = await agent.process({"job_id": "j1", "url": "u", "company_name": "Barclays", "role_title": "AI Engineer"})
     assert job["company_name"] == "Barclays" and job["role_title"] == "AI Engineer"
+
+
+@pytest.mark.asyncio
+async def test_apply_link_survives_research(monkeypatch):
+    """Research builds a new message; the links Scrape found must still reach Apply."""
+    from agents.research_agent import CompanyResearchAgent as ResearchAgent
+    from core import tracking
+    from core.websocket import ws_manager
+
+    async def fake_process(self, payload):
+        return {"job_id": payload["job_id"], "company_name": "Acme", "role_title": "Dev"}
+
+    published = []
+    monkeypatch.setattr(ResearchAgent, "process", fake_process)
+    monkeypatch.setattr(ResearchAgent, "emit_result", lambda self, r, p: _record(published, r))
+    monkeypatch.setattr(tracking, "record_event", AsyncMock(return_value="e"))
+    monkeypatch.setattr(ws_manager, "publish_event", AsyncMock())
+    agent = ResearchAgent(llm=object(), scorer=object())
+    agent.uses_hallucination_check = False
+    await agent.run({
+        "job_id": "j1", "run_id": "r1", "source_url": "https://jobs.example.com/1",
+        "external_apply_url": "https://jobs.example.com/1/apply", "location": "Pune",
+    })
+    assert published[0]["external_apply_url"] == "https://jobs.example.com/1/apply"
+    assert published[0]["source_url"] == "https://jobs.example.com/1" and published[0]["location"] == "Pune"
+
+
+async def _record(published, result):
+    published.append(result)
