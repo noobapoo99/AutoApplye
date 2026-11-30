@@ -1,0 +1,95 @@
+# AutoApply — project reference
+
+Personal job-application pipeline: search jobs, pick which to pursue, then each
+picked job is scraped, researched, gets a keyword-tailored resume, and is
+applied to. FastAPI + RabbitMQ + Redis + Postgres backend, Next.js frontend.
+
+## How it flows
+
+```
+Search page ──POST /api/jobs/search──► scout (in API): SerpAPI Google Jobs ─► search_results table
+                                       (quick: previews only, nothing scraped)
+User picks listings ─POST /api/jobs/results/start {strategy}─► jd.scrape
+  scrape worker   (agents/scrape_agent.py)    : Playwright + OCR + LLM extract ─► jd.raw
+  research worker (agents/research_agent.py)  : company research               ─► jd.enriched
+  resume worker   (agents/resume_agent.py)    : keyword tailoring of .docx     ─► jd.ready
+                                                (score < 0.65 → Flagged page, DB status flagged_human)
+  application worker (agents/application_agent.py): fills forms, uploads tailored .docx
+  gmail worker: polls Gmail for replies to applied jobs (needs OAuth via /auth/gmail)
+Failed messages → dlq.* queues. Every stage is tracked (see Runs page).
+```
+
+- Every agent goes through `BaseAgent.run` (agents/base.py): one tracked stage,
+  carries `run_id` and `strategy` forward (`CARRY_FORWARD_KEYS`).
+- Workers: `python -m workers.worker` with `WORKER_TYPE` = scrape | research |
+  resume | application | gmail. Each sends a Redis heartbeat every 30s.
+  Scrape concurrency per worker: `SCRAPE_CONCURRENCY` (default 2, RabbitMQ prefetch).
+
+## Key modules
+
+| Area | Files |
+|---|---|
+| Run tracking | `core/tracking.py` (record_event, track_stage), `core/run_summary.py` (job/run state, hints, stall detection), `api/router_runs.py`, tables `pipeline_runs`/`pipeline_events` |
+| Health | `core/health.py` (`/api/system/health`, worker heartbeats) |
+| Search | `agents/scout_agent.py`, `core/listings.py` (Google Jobs parsing, experience parsing), `db/search_results.py` |
+| Resume | `core/pdf_resume.py` (PDF → formatted .docx), `core/resume_store.py`, `core/docx_edit.py` (format-preserving edits), `agents/resume_agent.py` |
+| Secrets | `core/redaction.py` (redacts api_key=/token= in logs and stored events) |
+| Frontend | `app/search`, `app/runs`, `components/runs/*`, `components/search/*`, `lib/useLiveRefresh.ts`, `lib/debugContext.tsx` |
+
+Tables are created by `init_db()` (`create_all`) — there are no migrations, so
+new columns on existing tables won't appear automatically.
+
+## Search
+- SerpAPI `engine=google_jobs`, 10 results/page = 1 credit/page, max 5 pages.
+  Cached 1h in Redis per (query, location, pages).
+- Optional Location ("Bengaluru, India"; "Remote" is added to the query instead).
+- Optional Experience min–max: parsed from each posting's text (title wins);
+  postings without a stated requirement are kept and labelled.
+- Dismissed listings are hidden from later searches (matched by role+company+location).
+
+## Resume & tailoring (user's explicit preferences)
+- The base resume is `backend/data/base_resume.docx` (uploaded via Settings or
+  `POST /api/resume/upload`). PDFs are converted by `core/pdf_resume.py`,
+  keeping layout (fonts → Cambria for LaTeX fonts, bold, bullets, right-aligned
+  dates via tab, links). The user confirmed their converted resume looks right.
+- **Tailoring may only change keywords.** Strategies: `keyword_injection`
+  (label "Keyword alignment", default) and `skills_reorder`. Summary rewrite
+  was removed. Never add sections (no Summary). Never add skills the resume
+  doesn't show.
+- Safety nets in `resume_agent.py`: `drop_unsupported_edits` (no invented
+  skills), `keyword_only_edits` (same line count, each line ≥60% similar).
+- Edits are applied with `set_text_keep_format` so bold/links/tabs survive.
+- "After" match score is measured (embedding of the written .docx vs JD).
+
+## Running & testing
+- Full stack: `make dev` (docker-compose up --build). Stop the Homebrew
+  Postgres first if it holds port 5432. Restarting old containers instead of
+  `make dev` won't create new services (that's how the scrape worker was missing).
+- App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
+  automatically (volume mount + --reload); workers don't.
+- Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
+  (126 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
+  while the Docker frontend is running (shared .next folder).
+- Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
+
+## Working conventions (agreed with the user)
+- Do each change on a branch, then fast-forward merge into `main`; push only
+  when the user says so. Commit messages end with the Co-Authored-By line.
+- Never commit `backend/.env`, `backend/data/base_resume.docx`,
+  `backend/data/user_profile.json` or `backend/data/resumes/` (all gitignored).
+  Never put real keys or the user's contact details in code or tests.
+- History was purged of personal data on 2026-11-30 (force-pushed). Other
+  clones must re-clone.
+
+## Open items / ideas
+- Not yet run end-to-end with real services past search: scrape → research →
+  resume → apply (a live search with Google Jobs works).
+- With measured scores, the 0.65 flag threshold may need tuning.
+- Fact-check ("hallucination") LLM call runs at research/resume/apply/gmail —
+  cost; could be limited to the resume stage (user decision).
+- pipeline_events grows forever — add retention.
+- Agent Logs page overlaps with Runs.
+- User housekeeping: rotate the SerpAPI key if old Docker logs left the machine;
+  delete `~/Desktop/AutoApplye-backup-before-history-purge/` once satisfied;
+  GitHub may serve old commits by SHA until its GC (Support can purge).
