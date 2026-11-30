@@ -5,6 +5,7 @@ import functools
 import json
 import logging
 import random
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, ParamSpec, TypeVar
 
@@ -140,18 +141,19 @@ class GroqClient:
         return self._client
 
     @with_exponential_backoff()
-    async def complete(self, prompt: str, system: str | None = None) -> str:
+    async def complete(self, prompt: str, system: str | None = None, model: str | None = None) -> str:
+        model = model or settings.groq_model
         messages: list[dict[str, str]] = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
         response = await self._get_client().chat.completions.create(
-            model=settings.groq_model,
+            model=model,
             messages=messages,
             # Reasoning models spend tokens thinking before they answer.
             max_tokens=4096,
-            **({"reasoning_effort": "low"} if settings.groq_model.startswith("openai/gpt-oss") else {}),
+            **({"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}),
         )
         content = response.choices[0].message.content
         if not content:
@@ -207,10 +209,12 @@ class LLMClient:
         prompt: str,
         system: str | None = None,
         use_cache: bool = True,
+        model: str | None = None,
     ) -> str:
         # Try Groq first, and if it fails (rate limit, etc), fallback to Ollama locally.
+        # ``model`` picks a Groq model for this call (default: GROQ_MODEL).
         try:
-            return await self._groq.complete(prompt=prompt, system=system)
+            return await self._groq.complete(prompt=prompt, system=system, model=model)
         except Exception as exc:
             logger.warning("Groq completion failed, falling back to Ollama: %s", exc)
             groq_error = exc
@@ -243,65 +247,94 @@ class HallucinationScorer:
         ("score_range_valid", "Numeric scores and ranges stay within valid bounds."),
     ]
 
+    # Bulky inputs that are passed along unchanged; the check judges what a stage produced.
+    _PASSTHROUGH = (
+        "jd_text", "raw_text", "resume_text", "screenshot_b64", "research_results",
+        "hallucination_check",  # an earlier stage's own check, not this stage's claims
+    )
+    _OUTPUT_LIMIT = 6000
+    _SOURCE_LIMIT = 6000
+
     def __init__(self, client: LLMClient) -> None:
         self._client = client
 
+    @classmethod
+    def produced_by_stage(cls, output: Any, source_data: Any) -> Any:
+        """The fields a stage added or changed: what it could have made up."""
+        if not isinstance(output, dict):
+            return output
+        source = source_data if isinstance(source_data, dict) else {}
+        return {
+            key: value for key, value in output.items()
+            if key not in cls._PASSTHROUGH and (key not in source or source[key] != value)
+        } | {key: output[key] for key in ("company_name", "role_title") if key in output}
+
     async def score(self, output: Any, source_data: Any) -> dict[str, Any]:
+        """
+        One call judges every criterion. A criterion with nothing to judge
+        passes. Raises if the check can't run; callers report that as
+        "unavailable", never as a low score.
+        """
+        produced = self.produced_by_stage(output, source_data)
+        # The candidate's real resume is the truth for resume claims; put it first
+        # so the size limit never cuts it off.
+        resume = output.get("resume_text") if isinstance(output, dict) else None
+        if resume and isinstance(source_data, dict) and "resume_text" not in source_data:
+            source_data = {"candidate_resume": resume, **source_data}
+        serialized_output = json.dumps(produced, default=str, ensure_ascii=False)[: self._OUTPUT_LIMIT]
+        serialized_source = json.dumps(source_data, default=str, ensure_ascii=False)[: self._SOURCE_LIMIT]
+        criteria = "\n".join(f"- {key}: {description}" for key, description in self.CRITERIA)
+        prompt = (
+            "Check a generated job-application artifact against its source data.\n"
+            "For each criterion decide PASS or FAIL. FAIL only for something in the output that "
+            "contradicts or is not supported by the source. If the output contains nothing the "
+            "criterion applies to (e.g. no contact details), it is a PASS (not applicable).\n\n"
+            f"Criteria:\n{criteria}\n\n"
+            f"Source data:\n{serialized_source}\n\n"
+            f"Generated output:\n{serialized_output}\n\n"
+            'Return JSON only: {"<criterion key>": {"verdict": "PASS" or "FAIL", "reason": "..."}, ...}'
+        )
+        response = await self._client.complete(
+            prompt=prompt,
+            system="You are a strict factual verifier for job-application data. Return JSON only.",
+            use_cache=False,
+            model=settings.groq_check_model,
+        )
+        verdicts = self._parse_verdicts(response)
+
         score = 0
         breakdown: dict[str, dict[str, Any]] = {}
-        serialized_output = json.dumps(output, default=str, ensure_ascii=False)[:3000]
-        serialized_source = json.dumps(source_data, default=str, ensure_ascii=False)[:3000]
-
         for key, description in self.CRITERIA:
-            prompt = (
-                "Evaluate a generated job-application artifact against one criterion.\n"
-                f"Criterion key: {key}\n"
-                f"Criterion description: {description}\n\n"
-                "Source data:\n"
-                f"{serialized_source}\n\n"
-                "Generated output:\n"
-                f"{serialized_output}\n\n"
-                "Reply in one line starting with PASS or FAIL, followed by a reason."
-            )
-            response = await self._client.complete(
-                prompt=prompt,
-                system="You are a strict factual verifier for job-application data.",
-                use_cache=False,
-            )
-            passed, reason = self._parse_response(response)
-            breakdown[key] = {
-                "description": description,
-                "passed": passed,
-                "reason": reason,
-                "raw_response": response,
-            }
-            if passed:
-                score += 1
+            verdict = verdicts.get(key) or {}
+            passed = str(verdict.get("verdict", "")).strip().upper().startswith("PASS")
+            reason = str(verdict.get("reason") or ("No verdict returned." if not verdict else "No reason provided."))
+            breakdown[key] = {"description": description, "passed": passed, "reason": reason}
+            score += passed
 
         max_score = len(self.CRITERIA)
-        passed = (score / max_score) >= settings.hallucination_threshold
         return {
             "score": score,
             "max_score": max_score,
             "breakdown": breakdown,
-            "passed": passed,
+            "passed": (score / max_score) >= settings.hallucination_threshold,
         }
 
     @staticmethod
-    def _parse_response(response: str) -> tuple[bool, str]:
-        normalized = response.strip()
-        upper_normalized = normalized.upper()
-
-        if upper_normalized.startswith("PASS"):
-            return True, HallucinationScorer._extract_reason(normalized, prefix="PASS")
-        if upper_normalized.startswith("FAIL"):
-            return False, HallucinationScorer._extract_reason(normalized, prefix="FAIL")
-        return False, f"Malformed response: {normalized}"
-
-    @staticmethod
-    def _extract_reason(response: str, prefix: str) -> str:
-        remainder = response[len(prefix) :].lstrip(" :-")
-        return remainder or "No reason provided."
+    def _parse_verdicts(response: str) -> dict[str, Any]:
+        text = response.strip()
+        fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
+        if fenced:
+            text = fenced.group(1)
+        elif not text.startswith("{"):
+            found = re.search(r"(\{.*\})", text, re.DOTALL)
+            text = found.group(1) if found else text
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Fact check returned no JSON: {response[:200]}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("Fact check JSON is not an object")
+        return parsed
 
 
 llm_client = LLMClient()

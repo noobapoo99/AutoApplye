@@ -249,7 +249,9 @@ async def upsert_application(
                 existing.resume_version_id = resume_version_id
             if flag_reason:
                 existing.flagged_reason = flag_reason
-            existing.hallucination_score = hallucination_score
+            # A check that couldn't run keeps the last real score.
+            if not (payload.get("hallucination_check") or {}).get("unavailable"):
+                existing.hallucination_score = hallucination_score
             logger.debug("Updated Application for job_id=%s", job_id)
 
         await session.commit()

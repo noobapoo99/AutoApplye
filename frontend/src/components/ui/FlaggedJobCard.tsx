@@ -100,23 +100,40 @@ export default function FlaggedJobCard({ job, onDecision, onDismiss }: FlaggedJo
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2 mt-4">
-        {criteria.map((c, i) => {
-          const isPassed = i < (job.hallucination_score ?? 0);
-          return (
-            <span
-              key={c[0]}
-              className={`rounded-full px-2 py-0.5 text-[10px] uppercase tracking-wider font-semibold ${
-                isPassed
-                  ? 'bg-green-900/30 text-green-400 border border-green-800/30'
-                  : 'bg-red-900/30 text-red-400 border border-red-800/30'
-              }`}
-            >
-              {c[1]}
-            </span>
-          );
-        })}
-      </div>
+      {(() => {
+        const check = job.fact_check;
+        if (check?.unavailable) {
+          return <p className="text-zinc-500 text-xs mt-4">Fact check unavailable (it couldn't run for this job).</p>;
+        }
+        if (!check?.failed) {
+          // Older results only kept a count, not which criteria failed.
+          return job.hallucination_score != null ? (
+            <p className="text-zinc-500 text-xs mt-4">Fact check: {job.hallucination_score}/6 passed</p>
+          ) : null;
+        }
+        const failed = new Set(check.failed);
+        return (
+          <div className="flex flex-wrap items-center gap-2 mt-4">
+            <span className="text-zinc-500 text-xs">Fact check ({check.stage}):</span>
+            {criteria.map((c) => {
+              const isPassed = !failed.has(c[0]);
+              return (
+                <span
+                  key={c[0]}
+                  title={isPassed ? 'Passed' : 'Failed'}
+                  className={`rounded-full px-2 py-0.5 text-[10px] uppercase tracking-wider font-semibold ${
+                    isPassed
+                      ? 'bg-green-900/30 text-green-400 border border-green-800/30'
+                      : 'bg-red-900/30 text-red-400 border border-red-800/30'
+                  }`}
+                >
+                  {c[1]}
+                </span>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       <div className="flex flex-wrap items-center justify-between gap-4 mt-6 pt-4 border-t border-zinc-800">
         <div className="flex gap-2">

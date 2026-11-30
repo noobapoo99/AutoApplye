@@ -16,7 +16,7 @@ from core.config import get_settings
 from core.queue import JD_SCRAPE, queue_manager
 from core.resume_store import DATA_DIR
 from core.tracking import INFO, MANUAL, QUEUED, SCRAPE, record_event, run_id_for_job
-from db.models import Application, ApplicationStatus, AsyncSessionLocal, Job, ResumeVersion
+from db.models import Application, ApplicationStatus, AsyncSessionLocal, Job, PipelineEvent, ResumeVersion
 
 router = APIRouter(prefix="/api", tags=["applications"])
 logger = logging.getLogger(__name__)
@@ -55,6 +55,32 @@ async def get_application(application_id: str) -> dict[str, Any]:
         return serialize_application_detail(application)
 
 
+async def _latest_fact_checks(session: Any, job_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Each job's most recent fact-check result (score, failed criteria), from its run events."""
+    if not job_ids:
+        return {}
+    events = await session.scalars(
+        select(PipelineEvent)
+        .where(PipelineEvent.job_id.in_(job_ids))
+        .order_by(PipelineEvent.created_at.desc())
+    )
+    latest: dict[str, dict[str, Any]] = {}
+    for event in events:
+        check = (event.data or {}).get("hallucination") if isinstance(event.data, dict) else None
+        if event.job_id in latest or not isinstance(check, dict):
+            continue
+        if check.get("score") is None and not check.get("unavailable"):
+            continue  # stage without a fact check (e.g. scrape)
+        latest[event.job_id] = {
+            "stage": event.stage,
+            "score": check.get("score"),
+            "max_score": check.get("max_score"),
+            "failed": check.get("failed"),
+            "unavailable": bool(check.get("unavailable")),
+        }
+    return latest
+
+
 @router.get("/flagged")
 async def get_flagged_applications() -> list[dict[str, Any]]:
     async with AsyncSessionLocal() as session:
@@ -66,6 +92,7 @@ async def get_flagged_applications() -> list[dict[str, Any]]:
                 .order_by(Application.last_updated.desc())
             )
         ).all()
+        fact_checks = await _latest_fact_checks(session, [a.job_id for a in applications])
 
         return [
             {
@@ -76,6 +103,7 @@ async def get_flagged_applications() -> list[dict[str, Any]]:
                 "status": application.status.value,
                 "match_score": application.match_score,
                 "flagged_reason": application.flagged_reason,
+                "fact_check": fact_checks.get(application.job_id),
                 "hallucination_score": application.hallucination_score,
                 "resume_version_id": application.resume_version_id,
                 "apply_url": (

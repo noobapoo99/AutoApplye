@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str | None = None
     GROQ_API_KEY: str
     GROQ_MODEL: str = "openai/gpt-oss-20b"
+    # The fact check needs a steadier judge than everyday extraction.
+    GROQ_CHECK_MODEL: str = "openai/gpt-oss-120b"
     GEMINI_FLASH_MODEL: str | None = None
     GEMINI_EMBEDDING_MODEL: str | None = None
     OLLAMA_URL: str = "http://host.docker.internal:11434"
@@ -55,6 +57,10 @@ class Settings(BaseSettings):
     @property
     def groq_model(self) -> str:
         return self.GROQ_MODEL
+
+    @property
+    def groq_check_model(self) -> str:
+        return self.GROQ_CHECK_MODEL
 
     @property
     def gemini_flash_model(self) -> str | None:

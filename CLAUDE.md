@@ -73,7 +73,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (147 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (152 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
@@ -92,8 +92,11 @@ new columns on existing tables won't appear automatically.
   work; apply stops at Workday's sign-in/create-account wall. Jobs the bot can't
   submit go to Flagged with the reason and an "Apply page" link.
 - With measured scores, the 0.65 flag threshold may need tuning.
-- Fact-check ("hallucination") LLM call runs at research/resume/apply/gmail —
-  cost; could be limited to the resume stage (user decision).
+- Fact-check ("hallucination", `core/llm.py` HallucinationScorer): one call per
+  stage on `GROQ_CHECK_MODEL` (default gpt-oss-120b; the 20b model flip-flopped),
+  judging only the fields a stage produced, with the candidate resume as source.
+  A check that can't run is "unavailable", never 0/6. Runs at research/resume/
+  apply/gmail — could be limited to the resume stage (user decision).
 - pipeline_events grows forever — add retention.
 - Agent Logs page overlaps with Runs.
 - User housekeeping: rotate the SerpAPI key if old Docker logs left the machine;

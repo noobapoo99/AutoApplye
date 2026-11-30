@@ -109,7 +109,11 @@ class BaseAgent(ABC):
                 "Agent %s hallucination scorer raised an exception: %s — continuing",
                 self.agent_name, exc,
             )
-            hallucination_result = {"score": 0, "max_score": 6, "passed": False, "error": str(exc)}
+            # A check that couldn't run says nothing about the output: report it as
+            # unavailable, never as a 0 score that flags the job.
+            hallucination_result = {
+                "score": None, "max_score": None, "passed": True, "unavailable": True, "error": str(exc),
+            }
 
         result["hallucination_check"] = hallucination_result
 
@@ -145,6 +149,12 @@ class BaseAgent(ABC):
             "max_score": max_score,
             "passed": passed,
             "error": hallucination_result.get("error"),
+            "unavailable": hallucination_result.get("unavailable"),
+            # Which criteria failed, so the UI shows the real ones (not the first N).
+            "failed": [
+                key for key, verdict in (hallucination_result.get("breakdown") or {}).items()
+                if not verdict.get("passed")
+            ],
         }
         self.summarize(result, tracker)
 

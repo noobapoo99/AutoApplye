@@ -58,6 +58,14 @@ export interface FlaggedJob {
   resume_version_id: string | null;
   /** The job's apply page (or posting), for applying by hand. */
   apply_url?: string | null;
+  /** The latest fact check: which criteria failed, or unavailable if it couldn't run. */
+  fact_check?: {
+    stage: string;
+    score: number | null;
+    max_score: number | null;
+    failed: string[] | null;
+    unavailable: boolean;
+  } | null;
   last_updated: string | null;
 }
 
