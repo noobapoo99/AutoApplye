@@ -16,6 +16,15 @@ settings = get_settings()
 P = ParamSpec("P")
 T = TypeVar("T")
 
+def is_permanent_error(exc: Exception) -> bool:
+    """A request error that retrying won't fix: a 4xx other than timeout/rate limit
+    (wrong model, bad key, bad request)."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    return isinstance(status, int) and 400 <= status < 500 and status not in (408, 409, 429)
+
+
 def with_exponential_backoff(
     max_retries: int = 5,
     base_delay: float = 1.0,
@@ -33,7 +42,7 @@ def with_exponential_backoff(
                 try:
                     return await func(*args, **kwargs)
                 except retryable_exceptions as exc:
-                    if attempt == max_retries - 1:
+                    if attempt == max_retries - 1 or is_permanent_error(exc):
                         raise
 
                     delay = min(max_delay, base_delay * (2**attempt))
@@ -138,9 +147,11 @@ class GroqClient:
         messages.append({"role": "user", "content": prompt})
 
         response = await self._get_client().chat.completions.create(
-            model="llama-3.1-8b-instant",
+            model=settings.groq_model,
             messages=messages,
-            max_tokens=2048,
+            # Reasoning models spend tokens thinking before they answer.
+            max_tokens=4096,
+            **({"reasoning_effort": "low"} if settings.groq_model.startswith("openai/gpt-oss") else {}),
         )
         content = response.choices[0].message.content
         if not content:
@@ -176,6 +187,15 @@ def _tfidf_embed(text: str) -> list[float]:
     return [x / norm for x in vec]
 
 
+def _short(exc: Exception) -> str:
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        message = (body.get("error") or {}).get("message") if isinstance(body.get("error"), dict) else None
+        if message:
+            return message
+    return str(exc) or type(exc).__name__
+
+
 class LLMClient:
     def __init__(self) -> None:
         # self._gemini = GeminiClient()
@@ -193,7 +213,14 @@ class LLMClient:
             return await self._groq.complete(prompt=prompt, system=system)
         except Exception as exc:
             logger.warning("Groq completion failed, falling back to Ollama: %s", exc)
+            groq_error = exc
+        try:
             return await self._ollama.complete(prompt=prompt, system=system)
+        except Exception as exc:
+            # Name both failures: the Ollama error alone hides why Groq wasn't used.
+            raise RuntimeError(
+                f"Groq failed ({_short(groq_error)}); Ollama fallback failed too ({_short(exc)})"
+            ) from exc
 
     async def embed(self, text: str) -> list[float]:
         # Try Ollama first; if unavailable use pure-Python fallback
