@@ -59,6 +59,11 @@ new columns on existing tables won't appear automatically.
 - Safety nets in `resume_agent.py`: `drop_unsupported_edits` (no invented
   skills), `keyword_only_edits` (same line count, each line ≥60% similar).
 - Edits are applied with `set_text_keep_format` so bold/links/tabs survive.
+- Guidelines (`core/resume_guidelines.py`, sent in every strategy prompt and
+  enforced by the writer): **follow the template** (an edit that adds/removes
+  lines is not applied → `edits_off_template`), **use bullets** (Word bullets
+  stay bullets; typed "•"/"-" glyphs are stripped), **one page** (a line may not
+  wrap onto more lines → `lines_kept_for_length`; `estimated_pages` reported).
 - "After" match score is measured (embedding of the written .docx vs JD).
 
 ## Running & testing
@@ -68,7 +73,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (126 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (133 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).

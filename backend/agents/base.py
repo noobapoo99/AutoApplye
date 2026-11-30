@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Protocol, runtime_checkable
 
 from core.llm import hallucination_scorer, llm_client
+from core.resume_guidelines import guidelines_prompt
 from core.tracking import StageTracker, track_stage
 from core.websocket import ws_manager
 
@@ -254,6 +255,7 @@ class KeywordInjectionStrategy:
             "- The 'missing skills' below are NOT on the resume. Do not add them, not even "
             "to the skills list. Put each one in 'not_added'.\n"
             "- Return a section only if you changed a keyword in it, with ALL its lines.\n\n"
+            f"{guidelines_prompt()}\n\n"
             f"Missing skills (do not add): {json.dumps(gap_skills, ensure_ascii=False)}\n\n"
             "Resume text:\n"
             f"{resume_text}\n\n"
@@ -291,7 +293,11 @@ class SkillsReorderStrategy:
         prompt = (
             "Reorder the skills section to prioritize job-relevant skills while "
             "keeping the resume truthful. Use the job description and gap skills as "
-            "guidance for prioritization only.\n\n"
+            "guidance for prioritization only.\n"
+            "- Return the skills section's lines in 'reordered_skills', one entry per line, "
+            "the same number of lines as the resume has (e.g. a 'Languages: ...' line stays "
+            "one line; reorder the items within it). Keep each line's label.\n\n"
+            f"{guidelines_prompt()}\n\n"
             f"Gap skills: {json.dumps(gap_skills, ensure_ascii=False)}\n\n"
             "Resume text:\n"
             f"{resume_text}\n\n"

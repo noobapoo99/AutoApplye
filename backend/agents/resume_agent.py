@@ -12,8 +12,9 @@ from docx import Document
 
 from agents.base import RESUME_STRATEGIES, AgentFactory, BaseAgent, drop_unsupported_edits, strategy_label
 from core.config import get_settings
-from core.docx_edit import clone_paragraph_after, keep_right_aligned_part, set_text_keep_format
+from core.docx_edit import keep_right_aligned_part, set_text_keep_format
 from core.queue import JD_READY, queue_manager
+from core.resume_guidelines import check_guidelines, estimate_pages, fit_to_paragraph, fits_like_original
 from core.resume_store import DATA_DIR
 from core.resume_store import get_resume_text as _get_resume_text
 from core.tracking import RESUME, StageTracker
@@ -109,14 +110,6 @@ def _canonical_section(name: str) -> str:
     return _SECTION_ALIASES.get(name, name)
 
 
-def delete_paragraph(paragraph):
-    """Effectively removes a paragraph from a python-docx Document."""
-    p = paragraph._element
-    if p.getparent() is not None:
-        p.getparent().remove(p)
-    paragraph._p = paragraph._element = None
-
-
 def cosine_similarity(a: list[float], b: list[float]) -> float:
     a, b = np.array(a), np.array(b)
     denom = np.linalg.norm(a) * np.linalg.norm(b)
@@ -159,12 +152,22 @@ class ResumeEditorAgent(BaseAgent):
             notes.append(f"discarded edits to {', '.join(result['edits_rejected'])} that added unsupported skills")
         if result.get("edits_rewritten"):
             notes.append(f"kept original {', '.join(result['edits_rewritten'])}: the edit changed more than keywords")
+        if result.get("edits_off_template"):
+            notes.append(f"kept original {', '.join(result['edits_off_template'])}: the edit added or removed lines")
+        if result.get("lines_kept_for_length"):
+            notes.append(f"kept {len(result['lines_kept_for_length'])} line(s) as-is to stay on one page")
+        if result.get("guideline_issues"):
+            notes.append(f"guidelines: {'; '.join(result['guideline_issues'])}")
         details.update(
             sections_changed=result.get("sections_changed"),
             skills_not_added=not_added or None,
             sections_not_applied=result.get("sections_not_applied") or None,
             edits_rejected=result.get("edits_rejected") or None,
             edits_rewritten=result.get("edits_rewritten") or None,
+            edits_off_template=result.get("edits_off_template") or None,
+            lines_kept_for_length=result.get("lines_kept_for_length") or None,
+            guideline_issues=result.get("guideline_issues") or None,
+            estimated_pages=result.get("estimated_pages"),
         )
         suffix = f" · {'; '.join(notes)}" if notes else ""
 
@@ -383,6 +386,10 @@ class ResumeEditorAgent(BaseAgent):
                 "edits_rejected": {k: v for k, v in rejected.items() if v},
                 "edits_rewritten": rewritten,
                 "skills_not_added": not_added,
+                "edits_off_template": saved.get("off_template") or [],
+                "lines_kept_for_length": saved.get("kept_for_length") or [],
+                "guideline_issues": saved.get("guideline_issues") or [],
+                "estimated_pages": saved.get("pages"),
             }
         )
         return result
@@ -510,6 +517,8 @@ class ResumeEditorAgent(BaseAgent):
 
         requested = {_canonical_section(k) for k in edits_map}
         applied: set[str] = set()
+        off_template: list[str] = []  # sections whose edit added or removed lines
+        kept_for_length: list[str] = []  # lines kept as-is: the edit would wrap longer
 
         # 3. If template exists, perform smart in-place replacement
         if doc is not None:
@@ -522,40 +531,38 @@ class ResumeEditorAgent(BaseAgent):
                 
                 if item_text in edits_map:
                     section_key = item_text
-                    applied.add(_canonical_section(section_key))
                     new_lines = [ln.strip() for ln in str(edits_map[section_key]).splitlines() if ln.strip()]
-                    
+
                     # 3a. Identify original content bounds for this section
                     start_index = i + 1
                     end_index = start_index
-                    common_headings = SECTION_HEADINGS
                     while end_index < len(paragraphs):
-                        next_p = paragraphs[end_index]
-                        next_text = next_p.text.strip().lower().strip(":")
-                        if next_text in edits_map or next_text in common_headings:
+                        next_text = paragraphs[end_index].text.strip().lower().strip(":")
+                        if next_text in edits_map or next_text in SECTION_HEADINGS:
                             break
                         end_index += 1
-                    
-                    original_content_count = end_index - start_index
-                    
-                    # 3b. Replace existing paragraphs one-to-one, keeping their formatting
-                    for j in range(min(original_content_count, len(new_lines))):
-                        target_p = paragraphs[start_index + j]
-                        # Change only what differs, keeping bold keywords, fonts and links.
-                        set_text_keep_format(target_p, keep_right_aligned_part(target_p.text, new_lines[j]))
-                    
-                    # 3c. If new content is SHORTER, delete excess paragraphs
-                    if len(new_lines) < original_content_count:
-                        for j in range(start_index + len(new_lines), end_index):
-                            delete_paragraph(paragraphs[j])
-                    
-                    # 3d. If new content is LONGER, insert new paragraphs cloning the style
-                    elif len(new_lines) > original_content_count:
-                        # Extra lines copy the formatting of the section's last line and
-                        # go right after it (or after the heading if it was empty).
-                        anchor = paragraphs[end_index - 1] if original_content_count > 0 else p
-                        for j in range(original_content_count, len(new_lines)):
-                            anchor = clone_paragraph_after(anchor, new_lines[j])
+                    originals = [q for q in paragraphs[start_index:end_index] if q.text.strip()]
+
+                    # 3b. Template rule: same lines, one-to-one. An edit that adds or
+                    # removes lines would change the layout, so the section stays as is.
+                    if len(new_lines) != len(originals):
+                        off_template.append(section_key.title())
+                    else:
+                        changed = False
+                        for target_p, line in zip(originals, new_lines, strict=True):
+                            # Bullet rule: Word draws the bullet, so no typed glyph.
+                            line = fit_to_paragraph(target_p, keep_right_aligned_part(target_p.text, line))
+                            if line == target_p.text:
+                                continue
+                            # One-page rule: a line may not wrap onto more lines.
+                            if not fits_like_original(doc, target_p, line):
+                                kept_for_length.append(target_p.text.strip()[:60])
+                                continue
+                            # Change only what differs, keeping bold keywords, fonts and links.
+                            set_text_keep_format(target_p, line)
+                            changed = True
+                        if changed:
+                            applied.add(_canonical_section(section_key))
 
                     del edits_map[section_key]
                     i = end_index - 1
@@ -566,10 +573,17 @@ class ResumeEditorAgent(BaseAgent):
             # They're reported as "unapplied" instead.
 
             doc.save(str(abs_path))
+            issues = check_guidelines(DocGetter(str(BASE_RESUME_PATH)), DocGetter(str(abs_path)))
+            if issues:
+                logger.warning("Tailored resume breaks the guidelines (%s): %s", abs_path.name, issues)
             return {
                 "path": str(abs_path),
                 "applied": sorted(applied),
-                "unapplied": sorted(requested - applied),
+                "unapplied": sorted(requested - applied - {_canonical_section(k) for k in off_template}),
+                "off_template": off_template,
+                "kept_for_length": kept_for_length,
+                "guideline_issues": issues,
+                "pages": estimate_pages(DocGetter(str(abs_path))),
             }
 
         # 4. Fallback: Reconstruct clean document if template is missing
@@ -606,7 +620,8 @@ class ResumeEditorAgent(BaseAgent):
                 clean_doc.add_paragraph(stripped)
 
         clean_doc.save(str(abs_path))
-        return {"path": str(abs_path), "applied": sorted(applied), "unapplied": sorted(requested - applied)}
+        return {"path": str(abs_path), "applied": sorted(applied), "unapplied": sorted(requested - applied),
+                "off_template": [], "kept_for_length": [], "guideline_issues": [], "pages": None}
 
     def _build_flag_reason(self, match_score_after: float) -> str:
         return (
