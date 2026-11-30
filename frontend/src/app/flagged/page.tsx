@@ -21,6 +21,11 @@ export default function FlaggedPage() {
     }
   };
 
+  const handleDismiss = (appId: string) => {
+    setDismissedIds(prev => new Set([...prev, appId]));
+    mutate();
+  };
+
   return (
     <div className="px-6 py-6 min-h-full">
       <div className="flex items-center gap-3 mb-6">
@@ -47,6 +52,7 @@ export default function FlaggedPage() {
               key={job.id}
               job={job}
               onDecision={handleDecision}
+              onDismiss={handleDismiss}
             />
           ))}
         </div>

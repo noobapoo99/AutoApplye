@@ -13,9 +13,9 @@ from api.serializers import (
     serialize_datetime,
 )
 from core.config import get_settings
-from core.queue import JD_ENRICHED, queue_manager
+from core.queue import JD_SCRAPE, queue_manager
 from core.resume_store import DATA_DIR
-from core.tracking import INFO, MANUAL, record_event, run_id_for_job
+from core.tracking import INFO, MANUAL, QUEUED, SCRAPE, record_event, run_id_for_job
 from db.models import Application, ApplicationStatus, AsyncSessionLocal, Job, ResumeVersion
 
 router = APIRouter(prefix="/api", tags=["applications"])
@@ -164,6 +164,7 @@ async def update_status(application_id: str, payload: dict[str, Any]) -> dict[st
 
 @router.post("/applications/{application_id}/rerun")
 async def rerun_pipeline(application_id: str) -> dict[str, str]:
+    """Run the job through the whole pipeline again, starting from Scrape."""
     async with AsyncSessionLocal() as session:
         application = await session.scalar(
             select(Application)
@@ -172,29 +173,38 @@ async def rerun_pipeline(application_id: str) -> dict[str, str]:
         )
         if not application:
             raise HTTPException(status_code=404, detail="Application not found")
+        job = application.job
+        if job is None or not job.source_url:
+            raise HTTPException(status_code=409, detail="This job has no posting URL to scrape again")
 
-        # Set status back to resume_editing to reflect the re-run
-        application.status = ApplicationStatus.resume_editing
-        if application.job:
-            application.job.status = ApplicationStatus.resume_editing
+        application.status = ApplicationStatus.discovered
+        job.status = ApplicationStatus.discovered
 
         run_id = await run_id_for_job(application.job_id, manual_action="Manual re-run")
+        raw = job.raw_payload if isinstance(job.raw_payload, dict) else {}
         message = {
             "run_id": run_id,
-            # Re-runs keep the resume strategy the job was started with.
-            "strategy": _job_strategy(application.job),
             "job_id": application.job_id,
+            "url": job.source_url,
+            # Re-runs keep the resume strategy the job was started with.
+            "strategy": _job_strategy(job),
+            # Used if scraping can't extract these, as when the job was started.
             "company_name": application.company_name,
             "role_title": application.role_title,
-            "jd_text": application.job.raw_text if application.job else "",
+            "location": raw.get("location"),
         }
         # Commit before publishing so a fast worker can't read the old status
         # and then have its own update overwritten by this commit.
         await session.commit()
 
-    await queue_manager.publish(JD_ENRICHED, message, "jd.enriched.manual_rerun")
+    await queue_manager.publish(JD_SCRAPE, message, "jd.scrape.manual_rerun")
     await record_event(
-        MANUAL, INFO, run_id=run_id, job_id=message["job_id"], message="Re-run requested: sent back to Resume",
+        MANUAL, INFO, run_id=run_id, job_id=message["job_id"],
+        message="Re-run requested: starting over from Scrape",
+    )
+    await record_event(
+        SCRAPE, QUEUED, run_id=run_id, job_id=message["job_id"], message="Queued for scraping",
+        data={"url": message["url"], "company_name": message["company_name"], "role_title": message["role_title"]},
     )
 
     return {"status": "queued"}

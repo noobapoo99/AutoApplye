@@ -6,9 +6,11 @@ import { rerunApplicationPipeline, updateApplicationStatus, getResumeUrl } from 
 interface FlaggedJobCardProps {
   job: FlaggedJob;
   onDecision: (job_id: string, decision: "proceed" | "skip", appId: string) => Promise<void>;
+  /** Hide the card without recording a review decision. */
+  onDismiss: (appId: string) => void;
 }
 
-export default function FlaggedJobCard({ job, onDecision }: FlaggedJobCardProps) {
+export default function FlaggedJobCard({ job, onDecision, onDismiss }: FlaggedJobCardProps) {
   const [loading, setLoading] = useState<"proceed" | "skip" | "rerun" | "manual_apply" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,11 +31,8 @@ export default function FlaggedJobCard({ job, onDecision }: FlaggedJobCardProps)
     setError(null);
     try {
       await rerunApplicationPipeline(job.id);
-      // We could use onDecision here with a special "rerun" status if the page handles it,
-      // but the page currently expects "proceed" or "skip" to dismiss the card.
-      // For now, let's just trigger it and let the user know.
-      // Usually, rerun should also dismiss the card from "flagged" because it's back in pipeline.
-      await onDecision(job.job_id, "skip", job.id); // Hack to dismiss it since it's now in resume_editing
+      // Back in the pipeline from Scrape: hide the card without recording a decision.
+      onDismiss(job.id);
     } catch (e: any) {
       setError(e.message || "Failed to rerun pipeline");
     } finally {
@@ -46,7 +45,7 @@ export default function FlaggedJobCard({ job, onDecision }: FlaggedJobCardProps)
     setError(null);
     try {
       await updateApplicationStatus(job.id, ApplicationStatus.applied);
-      await onDecision(job.job_id, "skip", job.id); // Dismiss card
+      onDismiss(job.id); // a Skip here would overwrite "applied" with "withdrawn"
     } catch (e: any) {
       setError(e.message || "Failed to mark as applied");
     } finally {
@@ -134,10 +133,10 @@ export default function FlaggedJobCard({ job, onDecision }: FlaggedJobCardProps)
             onClick={handleRerun}
             disabled={loading !== null}
             className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg px-4 py-2 text-sm font-semibold flex items-center gap-2 transition-all active:scale-95"
-            title="Rerun the AI editing pipeline for this job"
+            title="Run this job through the whole pipeline again, starting from Scrape"
           >
             {loading === "rerun" ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
-            Rerun AI
+            Re-run pipeline
           </button>
 
           <button

@@ -208,7 +208,7 @@ export default function SidePanel({ detail, onClose }: SidePanelProps) {
                       className="flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] py-1.5 px-2 rounded border border-zinc-700 transition-colors"
                     >
                       <RotateCcw size={12} />
-                      Re-run AI Edit
+                      Re-run pipeline
                     </button>
                     <button
                       onClick={() => handleManualStatus('applied')}
