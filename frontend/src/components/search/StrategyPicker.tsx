@@ -9,8 +9,7 @@ const STORAGE_KEY = "autoapply.resumeStrategy";
 
 // Used if the API can't be reached, so the picker still works.
 const FALLBACK: StrategyOption[] = [
-  { name: "keyword_injection", label: "Keyword injection", description: "" },
-  { name: "summary_rewrite", label: "Summary rewrite", description: "" },
+  { name: "keyword_injection", label: "Keyword alignment", description: "" },
   { name: "skills_reorder", label: "Skills reorder", description: "" },
 ];
 

@@ -60,7 +60,7 @@ async def test_agent_factory_creates_correct_type():
 @pytest.mark.asyncio
 async def test_resume_strategies_all_present():
     from agents.base import RESUME_STRATEGIES
-    expected = ["keyword_injection","summary_rewrite","skills_reorder"]
+    expected = ["keyword_injection","skills_reorder"]
     for name in expected:
         assert name in RESUME_STRATEGIES, f"Missing strategy: {name}"
         assert hasattr(RESUME_STRATEGIES[name], "strategy_name")

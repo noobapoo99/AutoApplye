@@ -223,8 +223,11 @@ def _extract_json_text(response: str) -> str:
 
 class KeywordInjectionStrategy:
     strategy_name = "keyword_injection"
-    label = "Keyword injection"
-    description = "Works the missing skills from the job into your existing bullet points."
+    label = "Keyword alignment"
+    description = (
+        "Swaps keywords in your existing bullets and skills for the job's terms. Same bullets, "
+        "same sentences; never adds skills you don't have."
+    )
 
     def __init__(self, llm: Any | None = None) -> None:
         self.llm = llm or llm_client
@@ -236,65 +239,34 @@ class KeywordInjectionStrategy:
         gap_skills: list[str],
     ) -> dict[str, Any]:
         system = (
-            "You are a factual resume editor. Only make grounded edits based on the "
-            "existing resume and the supplied gap skills. Return JSON only."
+            "You are a strictly factual resume editor. You may only reword what the "
+            "resume already shows. Never add a skill, tool, technology, credential or "
+            "experience the resume does not already demonstrate. Return JSON only."
         )
         prompt = (
-            "Inject ALL the following missing skills naturally into existing resume "
-            "bullet points or the skills section without inventing experience or "
-            "credentials. Ensure the edits look indistinguishable from original content.\n\n"
-            f"Gap skills: {json.dumps(gap_skills, ensure_ascii=False)}\n\n"
+            "Edit KEYWORDS ONLY so this resume uses the job's terms. Nothing else changes.\n"
+            "- Only replace individual words or short phrases with the job description's "
+            "term for the SAME thing the resume already shows (e.g. 'REST APIs' -> "
+            "'RESTful services', 'JS' -> 'JavaScript').\n"
+            "- Keep every line: same number of lines, same order, same sentence structure, "
+            "same facts and numbers. Do not rewrite sentences, add or remove bullets, or "
+            "add sections (no summary).\n"
+            "- The 'missing skills' below are NOT on the resume. Do not add them, not even "
+            "to the skills list. Put each one in 'not_added'.\n"
+            "- Return a section only if you changed a keyword in it, with ALL its lines.\n\n"
+            f"Missing skills (do not add): {json.dumps(gap_skills, ensure_ascii=False)}\n\n"
             "Resume text:\n"
             f"{resume_text}\n\n"
             "Job description:\n"
             f"{jd_text}\n\n"
-            "Return a JSON object with this exact shape:\n"
-            '{"edited_sections": {"Technical Skills": "updated content", "Experience": "updated bullets..."}, "changes": ["List of specific keywords added"]}'
+            "Return a JSON object with this exact shape (omit sections you don't change):\n"
+            '{"edited_sections": {"Technical Skills": "full updated section", "Experience": "full updated section"}, '
+            '"changes": ["what was reworded"], "not_added": ["missing skills left out"]}'
         )
         result = await _complete_json_response(llm=self.llm, prompt=prompt, system=system)
         if "edited_sections" not in result or "changes" not in result:
             raise ValueError("KeywordInjectionStrategy response is missing required keys")
-        return result
-
-
-class SummaryRewriteStrategy:
-    strategy_name = "summary_rewrite"
-    label = "Summary rewrite"
-    description = "Rewrites only your professional summary to match the job."
-
-    def __init__(self, llm: Any | None = None) -> None:
-        self.llm = llm or llm_client
-
-    async def edit(
-        self,
-        resume_text: str,
-        jd_text: str,
-        gap_skills: list[str],
-    ) -> dict[str, Any]:
-        system = (
-            "You are a factual resume editor. Rewrite only the professional summary "
-            "to align with the job description without fabricating experience. "
-            "Return JSON only."
-        )
-        prompt = (
-            "Rewrite the professional summary so it better aligns with the job "
-            "description and highlights relevant existing experience while handling "
-            "the supplied gap skills carefully.\n\n"
-            f"Gap skills: {json.dumps(gap_skills, ensure_ascii=False)}\n\n"
-            "Resume text:\n"
-            f"{resume_text}\n\n"
-            "Job description:\n"
-            f"{jd_text}\n\n"
-            "Return a JSON object with this exact shape:\n"
-            '{"new_summary": "rewritten summary", "changes": []}'
-        )
-        result = await _complete_json_response(llm=self.llm, prompt=prompt, system=system)
-        if "new_summary" not in result or "changes" not in result:
-            raise ValueError("SummaryRewriteStrategy response is missing required keys")
-        
-        # Add edited_sections for easier reconstruction
-        result.setdefault("edited_sections", {})
-        result["edited_sections"]["Summary"] = result["new_summary"]
+        result.setdefault("not_added", list(gap_skills))
         return result
 
 
@@ -338,9 +310,38 @@ class SkillsReorderStrategy:
         return result
 
 
+def _mentions(text: str, skill: str) -> bool:
+    """Whole-word, case-insensitive match ("Go" doesn't match "Google"; "C++" works)."""
+    pattern = r"(?<![\w+#.])" + re.escape(skill.strip()) + r"(?![\w+#])"
+    return bool(skill.strip()) and re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def drop_unsupported_edits(
+    edited_sections: dict[str, Any],
+    resume_text: str,
+    missing_skills: list[str],
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """
+    Safety net for every strategy: discard any edited section that names a skill
+    the gap analysis says is missing and the original resume never mentions.
+    Returns (kept sections, {rejected section: skills it tried to add}).
+    """
+    kept: dict[str, Any] = {}
+    rejected: dict[str, list[str]] = {}
+    for section, content in (edited_sections or {}).items():
+        added = [
+            skill for skill in missing_skills
+            if _mentions(str(content), skill) and not _mentions(resume_text, skill)
+        ]
+        if added:
+            rejected[section] = added
+        else:
+            kept[section] = content
+    return kept, rejected
+
+
 RESUME_STRATEGIES: dict[str, ResumeEditStrategy] = {
     "keyword_injection": KeywordInjectionStrategy(),
-    "summary_rewrite": SummaryRewriteStrategy(),
     "skills_reorder": SkillsReorderStrategy(),
 }
 DEFAULT_STRATEGY = "keyword_injection"
@@ -394,9 +395,9 @@ __all__ = [
     "CARRY_FORWARD_KEYS",
     "DEFAULT_STRATEGY",
     "RESUME_STRATEGIES",
+    "drop_unsupported_edits",
     "strategy_label",
     "strategy_options",
     "ResumeEditStrategy",
     "SkillsReorderStrategy",
-    "SummaryRewriteStrategy",
 ]

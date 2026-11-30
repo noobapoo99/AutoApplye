@@ -10,8 +10,9 @@ from typing import Any
 import numpy as np
 from docx import Document
 
-from agents.base import RESUME_STRATEGIES, AgentFactory, BaseAgent, strategy_label
+from agents.base import RESUME_STRATEGIES, AgentFactory, BaseAgent, drop_unsupported_edits, strategy_label
 from core.config import get_settings
+from core.docx_edit import clone_paragraph_after, keep_right_aligned_part, set_text_keep_format
 from core.queue import JD_READY, queue_manager
 from core.resume_store import DATA_DIR
 from core.resume_store import get_resume_text as _get_resume_text
@@ -31,6 +32,81 @@ if not RESUME_DIR.is_absolute():
 
 RESUME_DIR.mkdir(parents=True, exist_ok=True)
 BASE_RESUME_PATH = DATA_DIR / "base_resume.docx"
+
+
+# Headings that start a resume section.
+SECTION_HEADINGS = {
+    "summary", "professional summary", "education", "experience", "work experience",
+    "projects", "skills", "technical skills", "competitions", "achievements",
+}
+# Edits arrive under either name; treat them as one section.
+_SECTION_ALIASES = {"professional summary": "summary", "technical skills": "skills"}
+
+
+def _docx_text(path: str | Path) -> str:
+    """Plain text of a .docx (empty if it can't be read)."""
+    try:
+        from docx import Document as _Doc
+
+        return "\n".join(p.text for p in _Doc(str(path)).paragraphs if p.text.strip())
+    except Exception:
+        return ""
+
+
+# A keyword edit keeps each line mostly intact; below this similarity a line
+# has been rewritten, not re-keyworded.
+MIN_KEYWORD_EDIT_SIMILARITY = 0.6
+
+
+def _section_lines(resume_text: str, section: str) -> list[str] | None:
+    """Non-empty lines of a section in the resume text, or None if it has no such section."""
+    target = _canonical_section(section)
+    lines, inside, found = [], False, False
+    for raw in resume_text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.lower().strip(":") in SECTION_HEADINGS:
+            inside = _canonical_section(line) == target
+            found = found or inside
+            continue
+        if inside:
+            lines.append(line)
+    return lines if found else None
+
+
+def keyword_only_edits(
+    edited_sections: dict[str, Any], resume_text: str
+) -> tuple[dict[str, Any], list[str]]:
+    """
+    Keep only edits that change keywords: same number of lines as the original
+    section, each line still mostly the same. Returns (kept, rewritten sections).
+    """
+    from difflib import SequenceMatcher
+
+    kept: dict[str, Any] = {}
+    rewritten: list[str] = []
+    for section, content in (edited_sections or {}).items():
+        original = _section_lines(resume_text, section)
+        edited = [line.strip() for line in str(content).splitlines() if line.strip()]
+        if original is None:
+            kept[section] = content  # no such section: the writer reports it as unapplied
+            continue
+        same_shape = len(edited) == len(original)
+        similar = same_shape and all(
+            SequenceMatcher(None, a.lower(), b.lower()).ratio() >= MIN_KEYWORD_EDIT_SIMILARITY
+            for a, b in zip(original, edited, strict=True)
+        )
+        if similar:
+            kept[section] = content
+        else:
+            rewritten.append(section)
+    return kept, rewritten
+
+
+def _canonical_section(name: str) -> str:
+    name = name.lower().strip().strip(":")
+    return _SECTION_ALIASES.get(name, name)
 
 
 def delete_paragraph(paragraph):
@@ -72,10 +148,35 @@ class ResumeEditorAgent(BaseAgent):
         if requested and requested != used:
             how += f" (requested '{requested}' is unknown)"
             details["strategy_requested"] = requested
+
+        notes = []
+        not_added = result.get("skills_not_added") or []
+        if not_added:
+            notes.append(f"not added (not on your resume): {', '.join(not_added[:6])}")
+        if result.get("sections_not_applied"):
+            notes.append(f"couldn't place: {', '.join(result['sections_not_applied'])}")
+        if result.get("edits_rejected"):
+            notes.append(f"discarded edits to {', '.join(result['edits_rejected'])} that added unsupported skills")
+        if result.get("edits_rewritten"):
+            notes.append(f"kept original {', '.join(result['edits_rewritten'])}: the edit changed more than keywords")
+        details.update(
+            sections_changed=result.get("sections_changed"),
+            skills_not_added=not_added or None,
+            sections_not_applied=result.get("sections_not_applied") or None,
+            edits_rejected=result.get("edits_rejected") or None,
+            edits_rewritten=result.get("edits_rewritten") or None,
+        )
+        suffix = f" · {'; '.join(notes)}" if notes else ""
+
         if result.get("needs_human_review"):
-            tracker.warn(f"Needs review after {how} ({scores}): {result.get('flag_reason') or ''}".strip(), **details)
+            tracker.warn(
+                f"Needs review after {how} ({scores}): {result.get('flag_reason') or ''}{suffix}".strip(),
+                **details,
+            )
+        elif "sections_changed" in result and not result.get("sections_changed"):
+            tracker.warn(f"{how} made no changes to your resume ({scores}){suffix}", **details)
         else:
-            tracker.succeed(f"Resume tailored with {how} ({scores})", **details)
+            tracker.succeed(f"Resume tailored with {how} ({scores}){suffix}", **details)
 
     def describe_start(self, payload: dict[str, Any]) -> str:
         name, _ = self._strategy_for(payload)
@@ -185,36 +286,66 @@ class ResumeEditorAgent(BaseAgent):
             logger.error("Resume edit strategy timed out for job_id=%s", job_id)
             raise TimeoutError("AI resume edit strategy timeout") from None
 
+        # Safety net for every strategy: never keep an edit that adds a skill the
+        # resume doesn't show. Rejected sections stay as they were.
+        candidate_sections = dict(edit_result.get("edited_sections") or {})
+        if edit_result.get("new_summary"):
+            candidate_sections.setdefault("Summary", edit_result["new_summary"])
+        if edit_result.get("reordered_skills"):
+            candidate_sections.setdefault("Technical Skills", "\n".join(edit_result["reordered_skills"]))
+        _, rejected = drop_unsupported_edits(candidate_sections, resume_text, gap_skills)
+        rewritten: list[str] = []
+        if strategy_name == "keyword_injection":
+            # Keyword edits only: discard sections the AI rewrote more heavily.
+            _, rewritten = keyword_only_edits(
+                {k: v for k, v in candidate_sections.items() if k not in rejected}, resume_text
+            )
+            if rewritten:
+                logger.warning("Discarded rewrites (more than keywords) for job_id=%s: %s", job_id, rewritten)
+                rejected = {**rejected, **{section: [] for section in rewritten}}
+        if rejected:
+            logger.warning("Discarded edits adding unsupported skills for job_id=%s: %s", job_id, rejected)
+            edit_result = dict(edit_result)
+            edit_result["edited_sections"] = {
+                k: v for k, v in (edit_result.get("edited_sections") or {}).items() if k not in rejected
+            }
+            if "Summary" in rejected:
+                edit_result.pop("new_summary", None)
+            if "Technical Skills" in rejected:
+                edit_result.pop("reordered_skills", None)
+
         await ws_manager.publish_event(
             "agent_progress",
             agent=self.agent_name,
             job_id=job_id,
-            message="Estimating match score improvement...",
+            message="Writing the tailored resume...",
             step=4,
             total_steps=5
         )
-        match_score_after = await self._estimate_improved_score(
-            match_score_before,
-            edit_result,
-            gap_skills,
-            strategy_name,
-        )
+        edited_resume_file = RESUME_DIR / f"{job_id}_{strategy_name}.docx"
+        saved = self._save_edited_resume(edit_result, edited_resume_file, resume_text)
+        edited_resume_path = saved["path"]
 
         await ws_manager.publish_event(
             "agent_progress",
             agent=self.agent_name,
             job_id=job_id,
-            message="Finalizing edited resume document...",
+            message="Measuring the tailored resume's match...",
             step=5,
             total_steps=5
         )
+        # Measured, not estimated: the same comparison as the "before" score,
+        # on the text of the resume that was actually written.
+        edited_text = _docx_text(edited_resume_path) or resume_text
+        try:
+            edited_embedding = await asyncio.wait_for(self.llm.embed(edited_text), timeout=30.0)
+        except TimeoutError:
+            raise TimeoutError("AI embedding timeout (measuring tailored resume)") from None
+        match_score_after = cosine_similarity(edited_embedding, jd_embedding)
 
-        edited_resume_file = RESUME_DIR / f"{job_id}_{strategy_name}.docx"
-        edited_resume_path = self._save_edited_resume(
-            edit_result,
-            edited_resume_file,
-            resume_text,
-        )
+        not_added = self._normalize_string_list(edit_result.get("not_added"))
+        for skills in rejected.values():
+            not_added.extend(s for s in skills if s not in not_added)
 
         needs_human_review = match_score_after < settings.resume_match_threshold
         flag_reason = (
@@ -247,6 +378,11 @@ class ResumeEditorAgent(BaseAgent):
                 "changes_made": changes_made,
                 "original_filename": BASE_RESUME_PATH.name,
                 "edited_filename": edited_resume_file.name,
+                "sections_changed": saved["applied"],
+                "sections_not_applied": saved["unapplied"],
+                "edits_rejected": {k: v for k, v in rejected.items() if v},
+                "edits_rewritten": rewritten,
+                "skills_not_added": not_added,
             }
         )
         return result
@@ -334,47 +470,17 @@ class ResumeEditorAgent(BaseAgent):
                 "present_skills": present_skills,
             }
 
-    async def _estimate_improved_score(
-        self,
-        score_before: float,
-        edit_result: dict[str, Any],
-        gap_skills: list[str],
-        strategy_name: str,
-    ) -> float:
-        prompt = (
-            "Estimate the improved resume-to-job match score after the listed edits.\n"
-            "Return only a decimal number between 0 and 1.\n\n"
-            f"Score before: {score_before:.6f}\n"
-            f"Strategy: {strategy_name}\n"
-            f"Gap skills: {json.dumps(gap_skills, ensure_ascii=False)}\n"
-            f"Changes made: {json.dumps(edit_result.get('changes', []), ensure_ascii=False)}"
-        )
-
-        try:
-            response = await asyncio.wait_for(
-                self.llm.complete(
-                    prompt=prompt,
-                    system=(
-                        "You estimate resume match improvement fairly and reply "
-                        "with a decimal only."
-                    ),
-                    use_cache=False,
-                ),
-                timeout=30.0
-            )
-            estimated = self._extract_first_float(response)
-        except Exception as exc:
-            logger.warning("Improved score estimation fell back to score_before: %s", exc)
-            estimated = score_before
-
-        return max(score_before, min(1.0, estimated))
-
     def _save_edited_resume(
         self,
         edit_result: dict[str, Any],
         path: Path,
         original_text: str,
-    ) -> str:
+    ) -> dict[str, Any]:
+        """
+        Write the tailored .docx. Returns {"path", "applied", "unapplied"}: the
+        sections actually changed, and edits that had nowhere to go (reported,
+        never silently dropped).
+        """
         abs_path = path.absolute()
         logger.info("Saving edited resume to: %s", abs_path)
 
@@ -402,6 +508,9 @@ class ResumeEditorAgent(BaseAgent):
             edits_map["skills"] = "\n".join(reordered_skills)
             edits_map["technical skills"] = "\n".join(reordered_skills)
 
+        requested = {_canonical_section(k) for k in edits_map}
+        applied: set[str] = set()
+
         # 3. If template exists, perform smart in-place replacement
         if doc is not None:
             paragraphs = list(doc.paragraphs)
@@ -413,12 +522,13 @@ class ResumeEditorAgent(BaseAgent):
                 
                 if item_text in edits_map:
                     section_key = item_text
+                    applied.add(_canonical_section(section_key))
                     new_lines = [ln.strip() for ln in str(edits_map[section_key]).splitlines() if ln.strip()]
                     
                     # 3a. Identify original content bounds for this section
                     start_index = i + 1
                     end_index = start_index
-                    common_headings = {"education", "experience", "projects", "skills", "summary", "technical skills", "competitions", "achievements", "work experience"}
+                    common_headings = SECTION_HEADINGS
                     while end_index < len(paragraphs):
                         next_p = paragraphs[end_index]
                         next_text = next_p.text.strip().lower().strip(":")
@@ -428,14 +538,11 @@ class ResumeEditorAgent(BaseAgent):
                     
                     original_content_count = end_index - start_index
                     
-                    # 3b. Replace existing paragraphs one-to-one to preserve styles
-                    shared_style = None
-                    if original_content_count > 0:
-                        shared_style = paragraphs[start_index].style
-                    
+                    # 3b. Replace existing paragraphs one-to-one, keeping their formatting
                     for j in range(min(original_content_count, len(new_lines))):
                         target_p = paragraphs[start_index + j]
-                        target_p.text = new_lines[j]
+                        # Change only what differs, keeping bold keywords, fonts and links.
+                        set_text_keep_format(target_p, keep_right_aligned_part(target_p.text, new_lines[j]))
                     
                     # 3c. If new content is SHORTER, delete excess paragraphs
                     if len(new_lines) < original_content_count:
@@ -444,20 +551,26 @@ class ResumeEditorAgent(BaseAgent):
                     
                     # 3d. If new content is LONGER, insert new paragraphs cloning the style
                     elif len(new_lines) > original_content_count:
-                        # Insert each extra line before the next heading so it lands
-                        # at the end of this section (or append if this is the last one).
+                        # Extra lines copy the formatting of the section's last line and
+                        # go right after it (or after the heading if it was empty).
+                        anchor = paragraphs[end_index - 1] if original_content_count > 0 else p
                         for j in range(original_content_count, len(new_lines)):
-                            if end_index < len(paragraphs):
-                                paragraphs[end_index].insert_paragraph_before(new_lines[j], shared_style or p.style)
-                            else:
-                                doc.add_paragraph(new_lines[j], shared_style or p.style)
+                            anchor = clone_paragraph_after(anchor, new_lines[j])
 
                     del edits_map[section_key]
                     i = end_index - 1
                 i += 1
-            
+
+            # Edits for sections the resume doesn't have (e.g. a summary when there
+            # is no Summary section) are not added: we only change what exists.
+            # They're reported as "unapplied" instead.
+
             doc.save(str(abs_path))
-            return str(abs_path)
+            return {
+                "path": str(abs_path),
+                "applied": sorted(applied),
+                "unapplied": sorted(requested - applied),
+            }
 
         # 4. Fallback: Reconstruct clean document if template is missing
         clean_doc = Document()
@@ -478,6 +591,7 @@ class ResumeEditorAgent(BaseAgent):
             
             lower_stripped = stripped.lower().strip(":")
             if lower_stripped in edits_map:
+                applied.add(_canonical_section(lower_stripped))
                 clean_doc.add_heading(stripped, level=1)
                 clean_doc.add_paragraph(str(edits_map[lower_stripped]))
                 # Skip the original section content (naive)
@@ -492,11 +606,11 @@ class ResumeEditorAgent(BaseAgent):
                 clean_doc.add_paragraph(stripped)
 
         clean_doc.save(str(abs_path))
-        return str(abs_path)
+        return {"path": str(abs_path), "applied": sorted(applied), "unapplied": sorted(requested - applied)}
 
     def _build_flag_reason(self, match_score_after: float) -> str:
         return (
-            f"Estimated match score {match_score_after:.3f} is below the required "
+            f"Match score {match_score_after:.3f} (measured on the tailored resume) is below the required "
             f"threshold of {settings.resume_match_threshold:.3f}."
         )
 

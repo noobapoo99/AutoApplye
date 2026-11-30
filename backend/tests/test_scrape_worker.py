@@ -69,14 +69,14 @@ async def test_scrape_agent_scrapes_saves_and_hands_to_research(scrape_agent, mo
 
     await agent.run({
         "job_id": "j1", "run_id": "r1", "url": "https://www.linkedin.com/jobs/view/1",
-        "strategy": "summary_rewrite", "company_name": "Stripe", "role_title": "Backend Engineer",
+        "strategy": "skills_reorder", "company_name": "Stripe", "role_title": "Backend Engineer",
     })
 
     queue, routing_key, message = published[0]
     assert (queue, routing_key) == ("jd.raw", "jd.raw.new")
     # Preview fills the gaps, and per-job choices carry on to research.
     assert (message["company_name"], message["role_title"]) == ("Stripe", "Backend Engineer")
-    assert (message["run_id"], message["strategy"]) == ("r1", "summary_rewrite")
+    assert (message["run_id"], message["strategy"]) == ("r1", "skills_reorder")
     assert saved[0]["job_id"] == "j1"
     assert [(s, st, j) for s, st, j, _ in recorded] == [("scrape", "started", "j1"), ("scrape", "succeeded", "j1")]
     assert recorded[-1][3] == "Scraped Backend Engineer at Stripe"
