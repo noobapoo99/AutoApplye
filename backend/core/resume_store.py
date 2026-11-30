@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -76,8 +77,7 @@ def save_resume(file_bytes: bytes, original_filename: str) -> dict[str, Any]:
         _write_resume_bytes(file_bytes)
 
     elif original_filename_lower.endswith(".pdf"):
-        docx_bytes = _pdf_to_docx(file_bytes, original_filename)
-        _write_resume_bytes(docx_bytes)
+        _write_resume_bytes(pdf_resume_to_docx(file_bytes, original_filename))
 
     else:
         raise ValueError(
@@ -96,8 +96,46 @@ def _write_resume_bytes(data: bytes) -> None:
     logger.info("Resume saved to %s (%d bytes)", RESUME_PATH, len(data))
 
 
+# Characters XML 1.0 (and therefore .docx) can't contain.
+_XML_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
+# A lone icon glyph left in front of contact details ("# me@x.com", "§ handle").
+_LEADING_ICON = re.compile(r"^[^\w\s•·\-–*(\[\"']\s+")
+
+
+def _clean_pdf_line(line: str) -> str:
+    """
+    One line of PDF text, made safe and tidy for the .docx. PDFs (LaTeX
+    resumes especially) carry icon glyphs and control characters: a .docx
+    can't hold the control characters, and the icons leave stray symbols.
+    """
+    text = _XML_INVALID.sub("", line)
+    text = re.sub("[\ue000-\uf8ff]", "", text).strip()  # private-use icon glyphs
+    text = _LEADING_ICON.sub("", text)
+    # Lines that were only an icon (e.g. "ð") have no word characters left.
+    if len(re.sub(r"\W", "", text)) < 2:
+        return ""
+    return text
+
+
+def pdf_resume_to_docx(pdf_bytes: bytes, original_filename: str) -> bytes:
+    """
+    PDF resume -> .docx that keeps its look (fonts, bold, bullets, right-aligned
+    dates, links). Falls back to a plain text-only conversion if the layout
+    can't be read, so an upload never fails just because of formatting.
+    """
+    from core.pdf_resume import pdf_to_formatted_docx
+
+    try:
+        return pdf_to_formatted_docx(pdf_bytes)
+    except Exception:
+        logger.warning("Formatted PDF conversion failed for %s; using plain text", original_filename, exc_info=True)
+        return _pdf_to_docx(pdf_bytes, original_filename)
+
+
 def _pdf_to_docx(pdf_bytes: bytes, original_filename: str) -> bytes:
-    """Convert PDF bytes → DOCX bytes using PyMuPDF + python-docx."""
+    """Plain conversion: one unformatted paragraph per line of PDF text (fallback)."""
     import io
     import tempfile
 
@@ -117,11 +155,10 @@ def _pdf_to_docx(pdf_bytes: bytes, original_filename: str) -> bytes:
         pdf_doc.close()
 
         word_doc = Document()
-        word_doc.add_heading(original_filename.replace(".pdf", ""), level=0)
         for line in full_text.splitlines():
-            stripped = line.strip()
-            if stripped:
-                word_doc.add_paragraph(stripped)
+            cleaned = _clean_pdf_line(line)
+            if cleaned:
+                word_doc.add_paragraph(cleaned)
 
         buf = io.BytesIO()
         word_doc.save(buf)
