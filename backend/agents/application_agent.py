@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 from playwright.async_api import Page, async_playwright
 
@@ -98,6 +99,22 @@ class BaseApplicationTemplate:
             'input:not([type="hidden"]), textarea, select'
         ))
         page_text = await self._page_text(page)
+        # A password box means a sign-in/create-account page, not the application.
+        # Stop before typing or clicking anything: never fill a login form.
+        if await page.query_selector('input[type="password"]') is not None:
+            return {
+                "ats_type": self.ats_type,
+                "form_inputs_found": form_inputs,
+                "login_required": True,
+                "page_text_excerpt": page_text[:400],
+                "filled_fields": [],
+                "resume_uploaded": False,
+                "custom_fields_filled": [],
+                "submitted": False,
+                "confirmation": "Stopped at a sign-in page.",
+                "confirmation_detected": False,
+                "final_url": page.url,
+            }
         filled_fields = await self.fill_personal_info(page, user_data)
         resume_uploaded = await self.upload_resume(page, resume_path)
         custom_fields_filled = await self.fill_custom_fields(page, user_data)
@@ -357,6 +374,10 @@ def describe_apply_outcome(form_fill_result: dict[str, Any] | None) -> str:
     r = form_fill_result or {}
     text = str(r.get("page_text_excerpt") or "").lower()
     site = {"workday": "Workday", "greenhouse": "Greenhouse"}.get(str(r.get("ats_type")), "The site")
+    if r.get("login_required"):
+        host = urlparse(str(r.get("final_url") or "")).hostname or "the site"
+        return (f"The apply link leads to a sign-in page ({host}), so it can't be done automatically. "
+                "Sign in or create an account there, apply, then mark it applied.")
     filled = len(r.get("filled_fields") or []) + len(r.get("custom_fields_filled") or [])
     if not r.get("form_inputs_found") and not filled and not r.get("resume_uploaded"):
         if any(word in text for word in _LOGIN_WORDS):

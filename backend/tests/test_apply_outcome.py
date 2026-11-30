@@ -49,3 +49,37 @@ async def test_unsubmitted_applications_go_to_flagged(monkeypatch, error, expect
         assert kwargs["flagged_reason"] == f"Not applied: {error}"
     else:
         assert kwargs["flagged_reason"] is None
+
+
+def test_sign_in_page_is_named_with_its_host():
+    reason = describe_apply_outcome({
+        "login_required": True, "form_inputs_found": 3,
+        "final_url": "https://career4.successfactors.com/careers?company=x",
+    })
+    assert reason.startswith("The apply link leads to a sign-in page (career4.successfactors.com)")
+
+
+@pytest.mark.asyncio
+async def test_never_types_into_a_login_form():
+    from agents.application_agent import BaseApplicationTemplate
+
+    class LoginPage:
+        url = "https://career4.successfactors.com/careers"
+
+        async def query_selector_all(self, _sel):
+            return [object()] * 3
+
+        async def query_selector(self, sel):
+            return object() if "password" in sel else None
+
+        async def evaluate(self, _js):
+            return "Already have an account? Email Address Password Sign In"
+
+        async def fill(self, *a, **k):
+            raise AssertionError("typed into a login form")
+
+        async def click(self, *a, **k):
+            raise AssertionError("clicked on a login form")
+
+    result = await BaseApplicationTemplate().execute(LoginPage(), {"email": "a@example.com"}, "/r.docx")
+    assert result["login_required"] and result["filled_fields"] == [] and not result["submitted"]
