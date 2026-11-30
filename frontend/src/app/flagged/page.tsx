@@ -22,7 +22,7 @@ export default function FlaggedPage() {
   };
 
   return (
-    <div className="px-6 py-6 min-h-screen">
+    <div className="px-6 py-6 min-h-full">
       <div className="flex items-center gap-3 mb-6">
         <h1 className="text-white text-2xl font-bold">Flagged for Review</h1>
         <span className="bg-amber-900/60 text-amber-300 rounded-full px-2.5 py-0.5 text-sm font-medium">

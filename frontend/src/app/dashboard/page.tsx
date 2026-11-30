@@ -18,7 +18,7 @@ export default function DashboardPage() {
   );
 
   return (
-    <div className="bg-zinc-950 min-h-screen text-white flex flex-col">
+    <div className="bg-zinc-950 min-h-full text-white flex flex-col">
       <div className="flex justify-between items-center px-6 py-4 border-b border-zinc-800">
         <h1 className="text-xl font-bold">Applied Jobs</h1>
         <Link

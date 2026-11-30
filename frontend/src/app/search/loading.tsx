@@ -1,3 +1,3 @@
 export default function SearchLoading() {
-  return <div className="min-h-screen bg-zinc-950" />;
+  return <div className="min-h-full bg-zinc-950" />;
 }

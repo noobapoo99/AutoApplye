@@ -55,7 +55,7 @@ function RunsView() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col gap-4 bg-zinc-950 p-4 text-white sm:p-6">
+    <div className="flex min-h-full flex-col gap-4 bg-zinc-950 p-4 text-white sm:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Workflow className="h-6 w-6 text-sky-400" aria-hidden />
@@ -108,7 +108,7 @@ function RunsView() {
             ))}
           </div>
 
-          <div className="max-h-[70vh] overflow-y-auto lg:max-h-[calc(100vh-260px)]">
+          <div className="max-h-[40vh] overflow-y-auto lg:max-h-[55vh]">
             {tab === "runs" ? (
               runs.error ? (
                 <p className="px-2 py-6 text-sm text-red-300">Couldn&apos;t load runs: {String(runs.error.message)}</p>
@@ -161,7 +161,7 @@ function RunsView() {
 export default function RunsPage() {
   // useSearchParams needs a Suspense boundary for static rendering.
   return (
-    <Suspense fallback={<div className="min-h-screen bg-zinc-950" />}>
+    <Suspense fallback={<div className="min-h-full bg-zinc-950" />}>
       <RunsView />
     </Suspense>
   );

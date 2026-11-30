@@ -29,7 +29,8 @@ export function Navigation() {
 
   return (
     <nav className="rounded-3xl border border-white/50 bg-white/75 p-2 shadow-panel backdrop-blur dark:border-white/10 dark:bg-slate-900/70">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+      {/* One row of tabs at their natural width; swipe sideways if the screen is too narrow. */}
+      <div className="flex gap-1.5 overflow-x-auto xl:justify-between">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = pathname === tab.href;
@@ -39,7 +40,7 @@ export function Navigation() {
               key={tab.href}
               href={tab.href}
               className={cn(
-                "group flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium transition",
+                "group flex shrink-0 items-center gap-2 whitespace-nowrap rounded-2xl px-2.5 py-2 text-sm font-medium transition",
                 active
                   ? "bg-slate-950 text-white dark:bg-sky-500 dark:text-slate-950"
                   : "text-slate-700 hover:bg-slate-950/5 dark:text-slate-200 dark:hover:bg-white/5",
@@ -47,7 +48,7 @@ export function Navigation() {
             >
               <span
                 className={cn(
-                  "rounded-xl p-2 transition",
+                  "rounded-xl p-1.5 transition",
                   active
                     ? "bg-white/10 dark:bg-slate-950/20"
                     : "bg-slate-950/5 group-hover:bg-slate-950/10 dark:bg-white/5 dark:group-hover:bg-white/10",

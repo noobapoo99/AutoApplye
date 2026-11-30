@@ -25,7 +25,7 @@ export default function GmailPage() {
   ];
 
   return (
-    <div className="px-6 py-6 min-h-screen">
+    <div className="px-6 py-6 min-h-full">
       <div className="flex justify-between items-center mb-6">
         <h1 className="text-white text-2xl font-bold">Gmail Inbox</h1>
         <button

@@ -38,7 +38,7 @@ export default function LogsPage() {
   const uniquePipelines = new Set(localLogs.map(l => l.pipeline_id).filter(Boolean)).size;
 
   return (
-    <div className="bg-zinc-950 min-h-screen flex flex-col text-white">
+    <div className="bg-zinc-950 min-h-full flex flex-col text-white">
       {/* HEADER */}
       <div className="flex justify-between items-center px-6 py-4 border-b border-zinc-800 shrink-0">
         <h1 className="text-white text-xl font-bold font-mono">Agent Logs</h1>
