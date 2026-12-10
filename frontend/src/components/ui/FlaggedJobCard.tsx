@@ -1,7 +1,7 @@
 import { FlaggedJob, ApplicationStatus } from '@/types';
-import { AlertCircle, Loader2, RefreshCw, CheckCircle, FileText, ExternalLink } from 'lucide-react';
+import { AlertCircle, Loader2, RefreshCw, CheckCircle, FileText, ExternalLink, MousePointerClick } from 'lucide-react';
 import { useState } from 'react';
-import { rerunApplicationPipeline, updateApplicationStatus, getResumeUrl } from '@/lib/api';
+import { rerunApplicationPipeline, updateApplicationStatus, getResumeUrl, requestAssistedApply } from '@/lib/api';
 
 interface FlaggedJobCardProps {
   job: FlaggedJob;
@@ -11,8 +11,26 @@ interface FlaggedJobCardProps {
 }
 
 export default function FlaggedJobCard({ job, onDecision, onDismiss }: FlaggedJobCardProps) {
-  const [loading, setLoading] = useState<"proceed" | "skip" | "rerun" | "manual_apply" | null>(null);
+  const [loading, setLoading] = useState<"proceed" | "skip" | "rerun" | "manual_apply" | "assist" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [assistNote, setAssistNote] = useState<string | null>(null);
+
+  const handleAssist = async () => {
+    setLoading("assist");
+    setError(null);
+    try {
+      const { helper_running } = await requestAssistedApply(job.id);
+      setAssistNote(
+        helper_running
+          ? "Opening in a browser window on your Mac. Sign in there; it fills the form and stops before Submit."
+          : "Queued. Start the helper on your Mac to open it: run `make assist` in the project folder."
+      );
+    } catch (e: any) {
+      setError(e?.response?.data?.detail || e.message || "Failed to start assisted apply");
+    } finally {
+      setLoading(null);
+    }
+  };
 
   const handleDecision = async (decision: "proceed" | "skip") => {
     setLoading(decision);
@@ -168,6 +186,17 @@ export default function FlaggedJobCard({ job, onDecision, onDismiss }: FlaggedJo
 
         <div className="flex gap-2">
           {job.apply_url && (
+            <button
+              onClick={handleAssist}
+              disabled={loading !== null}
+              title="Open this job in a browser on your Mac: you sign in, it fills the form and stops before Submit"
+              className="bg-amber-600 hover:bg-amber-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg px-4 py-2 text-sm font-semibold flex items-center gap-2 transition-all active:scale-95"
+            >
+              {loading === "assist" ? <Loader2 size={16} className="animate-spin" /> : <MousePointerClick size={16} />}
+              Assisted apply
+            </button>
+          )}
+          {job.apply_url && (
             <a
               href={job.apply_url}
               target="_blank"
@@ -202,6 +231,7 @@ export default function FlaggedJobCard({ job, onDecision, onDismiss }: FlaggedJo
         </div>
       </div>
       
+      {assistNote && <p className="text-amber-200/80 text-xs mt-3 bg-amber-950/20 border border-amber-900/20 p-2 rounded-lg">{assistNote}</p>}
       {error && <p className="text-red-400 text-xs mt-3 bg-red-900/10 border border-red-900/20 p-2 rounded-lg">{error}</p>}
     </div>
   );

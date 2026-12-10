@@ -1,4 +1,4 @@
-.PHONY: install dev test lint migrate demo clean logs help
+.PHONY: install dev test lint migrate demo clean logs help assist
 
 help:
 	@echo ""
@@ -11,6 +11,7 @@ help:
 	@echo "  make migrate   Run DB migrations (Alembic)"
 	@echo "  make demo      Dry-run pipeline simulation"
 	@echo "  make logs      Tail Docker logs"
+	@echo "  make assist    Assisted apply helper (run on your Mac, opens a browser)"
 	@echo "  make clean     Remove containers + volumes"
 	@echo ""
 
@@ -33,6 +34,9 @@ migrate:
 
 demo:
 	./venv/bin/python scripts/demo_pipeline.py --dry-run
+
+assist:
+	cd backend && ../venv/bin/python -m tools.assisted_apply
 
 logs:
 	docker-compose logs -f

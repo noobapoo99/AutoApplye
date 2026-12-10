@@ -73,3 +73,5 @@ yarn-error.log
 .Trashes
 ehthumbs.db
 Thumbs.db
+backend/data/browser_profile/
+backend/data/assist/

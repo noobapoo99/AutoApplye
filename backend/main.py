@@ -15,6 +15,7 @@ if str(BACKEND_ROOT) not in sys.path:
 
 # Core imports
 from api.router_applications import router as applications_router
+from api.router_assist import router as assist_router
 from api.router_auth import router as auth_router
 
 # Router imports
@@ -132,3 +133,4 @@ app.include_router(auth_router)
 app.include_router(user_router)
 app.include_router(stats_router)
 app.include_router(runs_router)
+app.include_router(assist_router)

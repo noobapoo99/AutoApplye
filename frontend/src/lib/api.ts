@@ -149,6 +149,14 @@ export async function updateApplicationStatus(
   await api.post(`/api/applications/${applicationId}/status`, { status });
 }
 
+/** Queue a flagged job for assisted apply (the helper on your Mac opens it). */
+export async function requestAssistedApply(
+  applicationId: string
+): Promise<{ queued: boolean; helper_running: boolean }> {
+  const { data } = await api.post(`/api/applications/${applicationId}/assist`);
+  return data;
+}
+
 export async function rerunApplicationPipeline(
   applicationId: string
 ): Promise<void> {
