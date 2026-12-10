@@ -86,14 +86,67 @@ def _section_lines(resume_text: str, section: str) -> list[str] | None:
     return lines if found else None
 
 
+# A skills line like "Languages: C++, Python, JavaScript": a label and items.
+_LIST_LINE = re.compile(r"^([^:]{1,40}):\s*(.+)$")
+# How many items a keyword edit may add or remove on one skills line.
+MAX_LIST_ITEMS_CHANGED = 4
+
+
+def list_line_items(line: str) -> tuple[str, list[str]] | None:
+    """(label, items) for a skills-list line, or None for any other line."""
+    match = _LIST_LINE.match(line.strip())
+    if not match:
+        return None
+    items = [" ".join(i.split()) for i in match.group(2).split(",") if i.strip()]
+    return (match.group(1).strip().lower(), items) if len(items) >= 2 else None
+
+
+def _list_edit_ok(original: str, edited: str, protected: list[str]) -> bool | None:
+    """
+    For skills-list lines, judge by items rather than characters (a short list
+    changes a lot of characters when one item is swapped): same label, a few
+    items added/removed, and nothing the job asks for removed. None: not a list line.
+    """
+    before, after = list_line_items(original), list_line_items(edited)
+    if before is None or after is None:
+        return None
+    if before[0] != after[0]:
+        return False
+    old = {i.lower() for i in before[1]}
+    new = {i.lower() for i in after[1]}
+    if len(old ^ new) > MAX_LIST_ITEMS_CHANGED:
+        return False
+    removed = [i for i in before[1] if i.lower() not in new]
+    return not any(is_covered(k, item) for item in removed for k in protected)
+
+
+def dropped_list_items(resume_text: str, edited_text: str, section: str = "Technical Skills") -> list[str]:
+    """Skills-list items in the original section that the tailored one no longer has."""
+    before = _section_lines(resume_text, section) or []
+    after = _section_lines(edited_text, section) or []
+    kept = {i.lower() for line in after if (p := list_line_items(line)) for i in p[1]}
+    return [
+        item for line in before if (p := list_line_items(line))
+        for item in p[1] if item.lower() not in kept
+    ]
+
+
 def keyword_only_edits(
-    edited_sections: dict[str, Any], resume_text: str
+    edited_sections: dict[str, Any], resume_text: str, protected: list[str] | None = None
 ) -> tuple[dict[str, Any], list[str]]:
     """
     Keep only edits that change keywords: same number of lines as the original
-    section, each line still mostly the same. Returns (kept, rewritten sections).
+    section, each line still mostly the same (skills-list lines: a few items
+    added or swapped, never one of the ``protected`` job keywords removed).
+    Returns (kept, rewritten sections).
     """
     from difflib import SequenceMatcher
+
+    def line_ok(a: str, b: str) -> bool:
+        as_list = _list_edit_ok(a, b, protected or [])
+        if as_list is not None:
+            return as_list
+        return SequenceMatcher(None, a.lower(), b.lower()).ratio() >= MIN_KEYWORD_EDIT_SIMILARITY
 
     kept: dict[str, Any] = {}
     rewritten: list[str] = []
@@ -104,10 +157,7 @@ def keyword_only_edits(
             kept[section] = content  # no such section: the writer reports it as unapplied
             continue
         same_shape = len(edited) == len(original)
-        similar = same_shape and all(
-            SequenceMatcher(None, a.lower(), b.lower()).ratio() >= MIN_KEYWORD_EDIT_SIMILARITY
-            for a, b in zip(original, edited, strict=True)
-        )
+        similar = same_shape and all(line_ok(a, b) for a, b in zip(original, edited, strict=True))
         if similar:
             kept[section] = content
         else:
@@ -171,6 +221,9 @@ class ResumeEditorAgent(BaseAgent):
         if result.get("skills_added"):
             notes.append(f"added from your extra skills: {', '.join(result['skills_added'][:6])}")
             details["skills_added"] = result["skills_added"]
+        if result.get("skills_dropped_for_room"):
+            notes.append(f"removed to make room: {', '.join(result['skills_dropped_for_room'][:6])}")
+            details["skills_dropped_for_room"] = result["skills_dropped_for_room"]
         not_added = result.get("skills_not_added") or []
         if not_added:
             notes.append(f"not added (not on your resume): {', '.join(not_added[:6])}")
@@ -339,8 +392,11 @@ class ResumeEditorAgent(BaseAgent):
         rewritten: list[str] = []
         if strategy_name == "keyword_injection":
             # Keyword edits only: discard sections the AI rewrote more heavily.
+            # Job keywords the resume already covers must stay on it.
             _, rewritten = keyword_only_edits(
-                {k: v for k, v in candidate_sections.items() if k not in rejected}, resume_text
+                {k: v for k, v in candidate_sections.items() if k not in rejected},
+                resume_text,
+                protected=coverage(keywords, resume_text)["covered"],
             )
             if rewritten:
                 logger.warning("Discarded rewrites (more than keywords) for job_id=%s: %s", job_id, rewritten)
@@ -401,6 +457,8 @@ class ResumeEditorAgent(BaseAgent):
             have for have in addable
             if is_covered(have, edited_text) and not is_covered(have, resume_text)
         ]
+        # Items swapped out of the skills lines to make room for added skills.
+        skills_dropped = dropped_list_items(resume_text, edited_text) if skills_added else []
         # Job keywords the user has (extra skills) that didn't make it onto the page.
         have_not_added = [
             k for k in coverage_after["missing"]
@@ -448,6 +506,7 @@ class ResumeEditorAgent(BaseAgent):
                 "skills_added": skills_added,
                 "confirmed_skills": addable,
                 "extra_skills_not_added": have_not_added,
+                "skills_dropped_for_room": skills_dropped,
                 "keyword_coverage_possible": coverage_possible,
                 "edits_off_template": saved.get("off_template") or [],
                 "lines_kept_for_length": saved.get("kept_for_length") or [],

@@ -87,3 +87,38 @@ def test_flag_reason_names_extra_skills_that_did_not_fit():
     assert flagged
     assert "Missing: Kafka." in reason
     assert "On your extra skills but not on the page (no room): PostgreSQL, Go." in reason
+
+
+RESUME = "Technical Skills\nLanguages: C++, Python, JavaScript, Swift\nTools: Git, Docker\n"
+
+
+def test_skills_line_swap_judged_by_items_not_characters():
+    from agents.resume_agent import keyword_only_edits
+
+    edit = {"Technical Skills": "Languages: C++, Python, Swift, Java\nTools: Git, Docker"}
+    kept, rewritten = keyword_only_edits(edit, RESUME)
+    assert kept == edit and rewritten == []
+
+
+def test_skills_line_may_not_drop_a_job_keyword():
+    from agents.resume_agent import keyword_only_edits
+
+    edit = {"Technical Skills": "Languages: C++, Python, Swift, Java\nTools: Git, Docker"}
+    _, rewritten = keyword_only_edits(edit, RESUME, protected=["JavaScript"])
+    assert rewritten == ["Technical Skills"]
+
+
+def test_skills_line_rewrite_or_relabel_still_rejected():
+    from agents.resume_agent import keyword_only_edits
+
+    relabel = {"Technical Skills": "Programming: C++, Python, JavaScript, Swift\nTools: Git, Docker"}
+    rewrite = {"Technical Skills": "Languages: Go, Rust, Kotlin, Scala, Ruby\nTools: Git, Docker"}
+    assert keyword_only_edits(relabel, RESUME)[1] == ["Technical Skills"]
+    assert keyword_only_edits(rewrite, RESUME)[1] == ["Technical Skills"]
+
+
+def test_dropped_items_reported():
+    from agents.resume_agent import dropped_list_items
+
+    edited = "Technical Skills\nLanguages: C++, Python, Swift, Java\nTools: Git, Docker\n"
+    assert dropped_list_items(RESUME, edited) == ["JavaScript"]

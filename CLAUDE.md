@@ -70,6 +70,9 @@ new columns on existing tables won't appear automatically.
   (Runs: "up to N with your extra skills") and `extra_skills_not_added`; the
   flag reason lists those separately ("on your extra skills but not on the page").
   skills_reorder never adds skills; Apply doesn't use the list.
+  Skills-list lines ("Label: a, b, c") are judged by items, not characters, in
+  `keyword_only_edits`: same label, ≤4 items added/removed, and never removing a
+  job keyword the resume covers. Items swapped out → `skills_dropped_for_room`.
 - Safety nets in `resume_agent.py`: `drop_unsupported_edits` (no invented
   skills), `keyword_only_edits` (same line count, each line ≥60% similar).
 - Edits are applied with `set_text_keep_format` so bold/links/tabs survive.
@@ -91,7 +94,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (205 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (209 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
