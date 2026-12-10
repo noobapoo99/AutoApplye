@@ -46,6 +46,11 @@ new columns on existing tables won't appear automatically.
 - Optional Experience min–max: parsed from each posting's text (title wins);
   postings without a stated requirement are kept and labelled.
 - Dismissed listings are hidden from later searches (matched by role+company+location).
+- Previews often don't state experience, so start_results passes the search's
+  min/max_experience to scrape, which checks the full posting (`experience_mismatch`:
+  title, then page text, then extracted field). Outside the range: scrape warns
+  "Skipped …", the job is withdrawn and its listing dismissed; no research/resume.
+  (Re-runs from Flagged don't carry the range, so they aren't checked.)
 
 ## Resume & tailoring (user's explicit preferences)
 - The base resume is `backend/data/base_resume.docx` (uploaded via Settings or
@@ -97,7 +102,7 @@ new columns on existing tables won't appear automatically.
   hung with only the reloader process left (all requests hang): `docker restart
   autoapplye-api-1`.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (216 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (220 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).

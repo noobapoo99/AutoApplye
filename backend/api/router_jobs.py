@@ -150,7 +150,8 @@ async def start_results(request: StartResultsRequest) -> dict[str, Any]:
             status_code=422,
             detail=f"Unknown strategy '{strategy}'. Choose one of: {', '.join(RESUME_STRATEGIES)}",
         )
-    await _require_run(request.run_id)
+    run = await _require_run(request.run_id)
+    search_params = run.params if isinstance(run.params, dict) else {}
     started = await search_results.mark_started(request.run_id, request.result_ids)
     if not started:
         raise HTTPException(status_code=409, detail="None of these listings can be started (dismissed or unknown)")
@@ -175,6 +176,10 @@ async def start_results(request: StartResultsRequest) -> dict[str, Any]:
             "company_name": item["company_name"],
             "role_title": item["role_title"],
             "location": item["location"],
+            # The search's experience range: scrape checks the full posting
+            # against it (previews often don't state experience).
+            "min_experience": search_params.get("min_experience"),
+            "max_experience": search_params.get("max_experience"),
         }
         label = {"url": item["url"], "company_name": item["company_name"], "role_title": item["role_title"]}
         try:

@@ -21,6 +21,7 @@ from PIL import Image
 from playwright.async_api import Page, async_playwright
 
 from agents.base import AgentFactory, BaseAgent
+from core.listings import experience_label, parse_experience, parse_title_experience, within_experience
 from core.queue import JD_RAW, queue_manager
 from core.tracking import SCRAPE, StageTracker
 
@@ -100,6 +101,48 @@ def score_apply_link(text: str, aria: str, href: str) -> int:
     return score
 
 
+def experience_mismatch(
+    job: dict[str, Any], min_years: int | None, max_years: int | None
+) -> str | None:
+    """
+    Why the full posting is outside the search's experience range, or None.
+    The title wins ("SDE | 2-4 yrs"), then the page text, then the extracted
+    field. Postings that don't state a requirement pass.
+    """
+    if min_years is None and max_years is None:
+        return None
+    extracted = str(job.get("experience_years") or "").strip()  # e.g. "3+ years" or "3"
+    if extracted and "year" not in extracted.lower():
+        extracted += " years"
+    experience = (
+        parse_title_experience(str(job.get("role_title") or ""))
+        or parse_experience(str(job.get("raw_text") or ""))
+        or parse_experience(f"{extracted} experience" if extracted else "")
+    )
+    if experience is None or within_experience(experience, min_years, max_years):
+        return None
+    wanted = (
+        f"{min_years}–{max_years}" if min_years is not None and max_years is not None
+        else f"{min_years}+" if min_years is not None else f"up to {max_years}"
+    )
+    return f"the posting asks for {experience_label(experience)}; your search was {wanted} years"
+
+
+async def _discard_job(job_id: str) -> None:
+    from db import search_results
+    from db.models import ApplicationStatus, AsyncSessionLocal, Job
+
+    try:
+        async with AsyncSessionLocal() as session:
+            job = await session.get(Job, job_id)
+            if job is not None:
+                job.status = ApplicationStatus.withdrawn
+                await session.commit()
+        await search_results.dismiss_job(job_id)
+    except Exception:
+        logger.exception("Failed to discard job %s", job_id)
+
+
 def closed_posting_phrase(text: str) -> str | None:
     """The phrase that says this posting was taken down, if the page has one."""
     lowered = text.lower()
@@ -131,6 +174,11 @@ class JobScrapeAgent(BaseAgent):
             current = str(job.get(key) or "").strip()
             if (not current or current.lower() in PLACEHOLDERS) and payload.get(key):
                 job[key] = payload[key]
+        mismatch = experience_mismatch(
+            job, payload.get("min_experience"), payload.get("max_experience")
+        )
+        if mismatch:
+            job["experience_mismatch"] = mismatch
         return job
 
     async def emit_result(self, result: dict[str, Any], original_payload: Any) -> None:
@@ -141,6 +189,11 @@ class JobScrapeAgent(BaseAgent):
             await upsert_job(result)
         except Exception:
             logger.exception("Failed to persist job %s to DB", result.get("job_id"))
+        if result.get("experience_mismatch"):
+            # Outside the search's experience range: stop here (no research or
+            # tailoring) and leave it out of later searches.
+            await _discard_job(str(result["job_id"]))
+            return
         await queue_manager.publish(JD_RAW, result, "jd.raw.new")
 
     def summarize(self, result: dict[str, Any], tracker: StageTracker) -> None:
@@ -150,6 +203,9 @@ class JobScrapeAgent(BaseAgent):
             "role_title": result.get("role_title") or None,
         }
         label = f"{result.get('role_title') or 'Unknown role'} at {result.get('company_name') or 'unknown company'}"
+        if result.get("experience_mismatch"):
+            tracker.warn(f"Skipped {label}: {result['experience_mismatch']}", **details)
+            return
         if result.get("structured_extraction_error"):
             tracker.warn(
                 f"Scraped {label}, but details extraction failed: {result['structured_extraction_error']}",

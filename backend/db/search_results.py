@@ -168,7 +168,20 @@ async def set_status(run_id: str, result_ids: list[str], *, from_status: str, to
         return len(rows)
 
 
+async def dismiss_job(job_id: str) -> int:
+    """Dismiss the listing(s) a job came from, so later searches leave it out."""
+    now = datetime.now(UTC)
+    async with AsyncSessionLocal() as session:
+        rows = (await session.scalars(select(SearchResult).where(SearchResult.job_id == job_id))).all()
+        for row in rows:
+            row.status = DISMISSED
+            row.updated_at = now
+        await session.commit()
+        return len(rows)
+
+
 __all__ = [
+    "dismiss_job",
     "DISMISSED",
     "NEW",
     "STARTED",
