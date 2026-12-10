@@ -94,7 +94,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (209 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (213 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
@@ -112,6 +112,10 @@ new columns on existing tables won't appear automatically.
 - Ran end-to-end once (Barclays, Workday, 2026-11-30): scrape → research → resume
   work; apply stops at Workday's sign-in/create-account wall. Jobs the bot can't
   submit go to Flagged with the reason and an "Apply page" link.
+- Apply link (`score_apply_link` in scrape_agent): the link's words must say
+  "apply" (or its path has /apply); menu links like Amazon's "My applications"
+  score 0. Amazon's "Apply now" is a button, so no link is found: Apply then
+  flags with `NO_APPLY_LINK_REASON` and the job page as the Apply page.
 - Flagging uses keyword coverage (`core/keyword_coverage.py`): share of the job's
   key skills (research's `required_skills_extended`) the tailored resume mentions;
   `KEYWORD_COVERAGE_THRESHOLD` (default 0.5). Jobs with < 3 keywords fall back to

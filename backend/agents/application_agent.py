@@ -366,6 +366,11 @@ class GreenhouseTemplate(BaseApplicationTemplate):
         return self._dedupe_preserve_order(filled_fields)
 
 
+NO_APPLY_LINK_REASON = (
+    "The posting's Apply button opens on the site itself (no separate apply link), "
+    "so it can't be done automatically. Apply on the job page, then mark it applied."
+)
+
 _LOGIN_WORDS = ("sign in", "log in", "login", "create account", "create an account")
 
 
@@ -453,7 +458,7 @@ class ApplicationAgent(BaseAgent):
             normalized["job_id"]
             and normalized["company_name"]
             and normalized["role_title"]
-            and normalized["apply_url"]
+            and (normalized["apply_url"] or normalized["source_url"])
             and normalized["resume_path"]
         )
 
@@ -466,6 +471,22 @@ class ApplicationAgent(BaseAgent):
         resume_path = normalized["resume_path"]
         match_score = normalized["match_score"]
         resume_version_id = normalized["resume_version_id"]
+
+        if not apply_url:
+            # The posting's Apply is a button that opens on the site itself (e.g.
+            # Amazon), not a link to a form: nothing to open automatically.
+            return {
+                "job_id": job_id,
+                "company_name": company_name,
+                "role_title": role_title,
+                "apply_url": normalized["source_url"],
+                "error": NO_APPLY_LINK_REASON,
+                "applied_at": None,
+                "form_fill_result": {},
+                "success": False,
+                "match_score": match_score,
+                "resume_version_id": resume_version_id,
+            }
 
         lock_acquired = await acquire_lock(job_id, APPLICATION_LOCK_TTL_SECONDS)
         if not lock_acquired:
@@ -687,6 +708,7 @@ class ApplicationAgent(BaseAgent):
             "apply_url": str(
                 payload.get("apply_url") or payload.get("external_apply_url") or ""
             ).strip(),
+            "source_url": str(payload.get("source_url") or payload.get("url") or "").strip(),
             "resume_path": str(
                 payload.get("resume_path") or payload.get("edited_resume_path") or ""
             ).strip(),

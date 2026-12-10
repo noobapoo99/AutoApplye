@@ -13,7 +13,7 @@ import logging
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from uuid import uuid4
 
 import pytesseract
@@ -67,6 +67,37 @@ CLOSED_POSTING_PHRASES = (
     "page you are looking for does not exist",
     "page you are looking for doesn\u2019t exist",
 )
+
+
+# Links that mention applications but aren't the way to apply: site menus
+# ("My applications") and account pages.
+_NOT_APPLY_LINK = re.compile(
+    r"\bmy applications?\b|application status|track (your |my )?application|"
+    r"\bsign in\b|\blog ?in\b|\bsaved jobs\b|how to apply|application tips"
+)
+
+
+def score_apply_link(text: str, aria: str, href: str) -> int:
+    """
+    How likely a link is this posting's Apply link (0 = not one). The link's
+    words must say "apply" (or its URL path must have /apply); a page's
+    "My applications" menu link is not an apply link.
+    """
+    href = href.strip()
+    if not href or href.startswith(("#", "javascript:", "mailto:")):
+        return 0
+    label = f"{text} {aria}".lower()
+    if _NOT_APPLY_LINK.search(label):
+        return 0
+    path = urlparse(urljoin("https://x/", href)).path.lower()
+    score = 0
+    if "easy apply" in label:
+        score += 3
+    if re.search(r"\bapply\b", label):
+        score += 2
+    if re.search(r"/apply\b|/application(/|$)", path):
+        score += 1
+    return score
 
 
 def closed_posting_phrase(text: str) -> str | None:
@@ -218,25 +249,9 @@ class JobScrapeAgent(BaseAgent):
         candidates: list[tuple[int, str]] = []
         for anchor in anchors:
             href = str(anchor.get("href") or "").strip()
-            if not href:
-                continue
-
-            haystack = " ".join(
-                [
-                    str(anchor.get("text") or ""),
-                    str(anchor.get("ariaLabel") or ""),
-                    href,
-                ]
-            ).lower()
-
-            score = 0
-            if "easy apply" in haystack:
-                score += 3
-            if "apply" in haystack:
-                score += 2
-            if "application" in haystack:
-                score += 1
-
+            score = score_apply_link(
+                str(anchor.get("text") or ""), str(anchor.get("ariaLabel") or ""), href
+            )
             if score > 0:
                 candidates.append((score, urljoin(page.url, href)))
 
