@@ -128,10 +128,13 @@ class ResumeEditorAgent(BaseAgent):
             if isinstance(before, (int, float)) and isinstance(after, (int, float))
             else "match score unavailable"
         )
+        if result.get("score_method") == "rough":
+            scores += ", rough: Ollama not running"
         used = result.get("strategy_used")
         details = {
             "match_score_before": before,
             "match_score_after": after,
+            "score_method": result.get("score_method"),
             "strategy": used,
             "gap_skills": result.get("gap_skills"),
             "edited_filename": result.get("edited_filename"),
@@ -247,12 +250,8 @@ class ResumeEditorAgent(BaseAgent):
             total_steps=5
         )
         try:
-            resume_embedding, jd_embedding = await asyncio.wait_for(
-                asyncio.gather(
-                    self.llm.embed(resume_text),
-                    self.llm.embed(jd_text),
-                ),
-                timeout=30.0
+            (resume_embedding, jd_embedding), score_method = await asyncio.wait_for(
+                self._embed_same_way([resume_text, jd_text]), timeout=60.0
             )
         except TimeoutError:
             logger.error("Embedding generation timed out for job_id=%s", job_id)
@@ -341,7 +340,9 @@ class ResumeEditorAgent(BaseAgent):
         # on the text of the resume that was actually written.
         edited_text = _docx_text(edited_resume_path) or resume_text
         try:
-            edited_embedding = await asyncio.wait_for(self.llm.embed(edited_text), timeout=30.0)
+            (edited_embedding,), _ = await asyncio.wait_for(
+                self._embed_same_way([edited_text], score_method), timeout=60.0
+            )
         except TimeoutError:
             raise TimeoutError("AI embedding timeout (measuring tailored resume)") from None
         match_score_after = cosine_similarity(edited_embedding, jd_embedding)
@@ -370,6 +371,7 @@ class ResumeEditorAgent(BaseAgent):
                 "resume_text": resume_text,
                 "match_score_before": match_score_before,
                 "match_score_after": match_score_after,
+                "score_method": score_method,
                 "present_skills": present_skills,
                 "gap_skills": gap_skills,
                 "strategy_used": strategy_name,
@@ -419,6 +421,15 @@ class ResumeEditorAgent(BaseAgent):
             return
 
         await queue_manager.publish(JD_READY, result, "jd.ready.new")
+
+    async def _embed_same_way(
+        self, texts: list[str], method: str | None = None
+    ) -> tuple[list[list[float]], str | None]:
+        """Vectors made one way (so before/after scores compare), and which way."""
+        embed_many = getattr(self.llm, "embed_many", None)
+        if embed_many is None:  # a simple client: embed one at a time
+            return [await self.llm.embed(text) for text in texts], method
+        return await embed_many(texts, method)
 
     def _load_resume_text(self) -> str:
         """Load resume text via the central resume_store module."""

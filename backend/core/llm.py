@@ -19,7 +19,15 @@ T = TypeVar("T")
 
 def is_permanent_error(exc: Exception) -> bool:
     """A request error that retrying won't fix: a 4xx other than timeout/rate limit
-    (wrong model, bad key, bad request)."""
+    (wrong model, bad key, bad request), or a refused connection (nothing is
+    listening, e.g. Ollama isn't running)."""
+    try:
+        import httpx
+
+        if isinstance(exc, httpx.ConnectError):
+            return True
+    except ImportError:  # pragma: no cover
+        pass
     status = getattr(exc, "status_code", None)
     if status is None:
         status = getattr(getattr(exc, "response", None), "status_code", None)
@@ -85,8 +93,40 @@ class GeminiClient:
 
 
 class OllamaClient:
+    # After a failed probe, treat Ollama as down for this long instead of
+    # probing (and waiting) on every call.
+    DOWN_FOR_SECONDS = 60.0
+    PROBE_TIMEOUT_SECONDS = 2.0
+
     def __init__(self) -> None:
-        pass
+        self._down_until = 0.0
+
+    async def available(self) -> bool:
+        """Is Ollama reachable? A quick probe, remembered for a minute when it fails."""
+        import time
+
+        import httpx
+
+        if time.monotonic() < self._down_until:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=self.PROBE_TIMEOUT_SECONDS) as client:
+                response = await client.get(f"{settings.ollama_url.rstrip('/')}/api/tags")
+                response.raise_for_status()
+            return True
+        except Exception as exc:
+            self.mark_down(exc)
+            return False
+
+    def mark_down(self, exc: Exception | None = None) -> None:
+        import time
+
+        if time.monotonic() >= self._down_until:
+            logger.warning(
+                "Ollama unreachable at %s (%s); using fallbacks for %.0fs",
+                settings.ollama_url, exc, self.DOWN_FOR_SECONDS,
+            )
+        self._down_until = time.monotonic() + self.DOWN_FOR_SECONDS
 
     @with_exponential_backoff()
     async def complete(self, prompt: str, system: str | None = None) -> str:
@@ -219,6 +259,8 @@ class LLMClient:
             logger.warning("Groq completion failed, falling back to Ollama: %s", exc)
             groq_error = exc
         try:
+            if not await self._ollama.available():
+                raise ConnectionError(f"Ollama is not reachable at {settings.ollama_url}")
             return await self._ollama.complete(prompt=prompt, system=system)
         except Exception as exc:
             # Name both failures: the Ollama error alone hides why Groq wasn't used.
@@ -226,15 +268,31 @@ class LLMClient:
                 f"Groq failed ({_short(groq_error)}); Ollama fallback failed too ({_short(exc)})"
             ) from exc
 
+    # How texts were turned into vectors. Scores from different methods can't
+    # be compared, so callers comparing texts use one method for all of them.
+    EMBED_OLLAMA = "ollama"
+    EMBED_ROUGH = "rough"
+
     async def embed(self, text: str) -> list[float]:
-        # Try Ollama first; if unavailable use pure-Python fallback
-        try:
-            return await self._ollama.embed(text)
-        except Exception as exc:
-            logger.warning(
-                "Ollama embed unavailable, using TF-IDF fallback: %s", exc
-            )
-            return _tfidf_embed(text)
+        vectors, _ = await self.embed_many([text])
+        return vectors[0]
+
+    async def embed_many(
+        self, texts: list[str], method: str | None = None
+    ) -> tuple[list[list[float]], str]:
+        """
+        Vectors for several texts made the same way, and which way: Ollama when
+        it's reachable (or when ``method`` asks for it), else the rough word-based
+        fallback. Never waits on an Ollama that isn't running.
+        """
+        if method != self.EMBED_ROUGH and (method == self.EMBED_OLLAMA or await self._ollama.available()):
+            try:
+                return [await self._ollama.embed(text) for text in texts], self.EMBED_OLLAMA
+            except Exception as exc:
+                if method == self.EMBED_OLLAMA:
+                    raise  # the caller needs vectors comparable to earlier ones
+                self._ollama.mark_down(exc)
+        return [_tfidf_embed(text) for text in texts], self.EMBED_ROUGH
 
 
 class HallucinationScorer:

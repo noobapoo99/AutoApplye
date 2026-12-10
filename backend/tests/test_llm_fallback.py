@@ -42,7 +42,11 @@ async def test_failure_names_groq_and_ollama(monkeypatch):
     async def ollama_fails(**_):
         raise ConnectionError("All connection attempts failed")
 
+    async def reachable():
+        return True
+
     monkeypatch.setattr(client._groq, "complete", groq_fails)
+    monkeypatch.setattr(client._ollama, "available", reachable)
     monkeypatch.setattr(client._ollama, "complete", ollama_fails)
     with pytest.raises(RuntimeError) as err:
         await client.complete("hi")

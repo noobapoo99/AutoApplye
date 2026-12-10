@@ -64,7 +64,11 @@ new columns on existing tables won't appear automatically.
   lines is not applied → `edits_off_template`), **use bullets** (Word bullets
   stay bullets; typed "•"/"-" glyphs are stripped), **one page** (a line may not
   wrap onto more lines → `lines_kept_for_length`; `estimated_pages` reported).
-- "After" match score is measured (embedding of the written .docx vs JD).
+- "After" match score is measured (embedding of the written .docx vs JD), with
+  the same method as "before" (`score_method`: `ollama`, or `rough` word-based
+  fallback when Ollama is down — labelled on the Runs page). Ollama is probed
+  once (2s) and a failed probe is remembered for 60s; refused connections
+  aren't retried.
 
 ## Running & testing
 - Full stack: `make dev` (docker-compose up --build). Stop the Homebrew
@@ -73,7 +77,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (152 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (159 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
