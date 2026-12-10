@@ -124,7 +124,7 @@ async def test_process_rejects_invented_skills_and_measures_the_written_file(bas
     class SneakyStrategy:
         strategy_name = "keyword_injection"
 
-        async def edit(self, resume_text, jd_text, gap_skills):
+        async def edit(self, resume_text, jd_text, gap_skills, addable=None):
             return {
                 "edited_sections": {
                     "Experience": "• Built RESTful services in Python on Google Cloud",
@@ -201,7 +201,7 @@ async def test_rewritten_bullets_are_not_written(base_resume, monkeypatch):
     class OverEagerStrategy:
         strategy_name = "keyword_injection"
 
-        async def edit(self, resume_text, jd_text, gap_skills):
+        async def edit(self, resume_text, jd_text, gap_skills, addable=None):
             return {"edited_sections": {"Experience": "• Spearheaded an enterprise API transformation"},
                     "changes": ["rewrote"], "not_added": []}
 
@@ -216,3 +216,44 @@ async def test_rewritten_bullets_are_not_written(base_resume, monkeypatch):
 
     assert lines(result["edited_resume_path"]) == RESUME.splitlines()  # original bullet kept
     assert result["edits_rewritten"] == ["Experience"] and result["sections_changed"] == []
+
+
+@pytest.mark.asyncio
+async def test_process_adds_a_confirmed_skill(base_resume, monkeypatch):
+    from agents import base, resume_agent
+    from core.resume_store import save_extra_skills
+    from core.websocket import ws_manager
+
+    agent, tmp = base_resume
+    agent.llm = RecordingLLM()
+    save_extra_skills(["Kubernetes"])
+    seen = {}
+
+    class Strategy:
+        strategy_name = "keyword_injection"
+
+        async def edit(self, resume_text, jd_text, gap_skills, addable=None):
+            seen["addable"] = addable
+            return {"edited_sections": {"Technical Skills": "Python, React, C++, Kubernetes"},
+                    "changes": ["added Kubernetes"], "not_added": []}
+
+    monkeypatch.setitem(base.RESUME_STRATEGIES, "keyword_injection", Strategy())
+    monkeypatch.setattr(resume_agent, "RESUME_DIR", tmp)
+    monkeypatch.setattr(ws_manager, "publish_event", AsyncMock())
+    monkeypatch.setattr(agent, "_load_resume_text", lambda: RESUME)
+    monkeypatch.setattr(
+        agent, "_identify_gaps",
+        AsyncMock(return_value={"missing_skills": ["Kubernetes", "Terraform"], "present_skills": ["Python"]}),
+    )
+
+    result = await agent.process({
+        "job_id": "j1", "company_name": "Acme", "role_title": "Dev",
+        "jd_text": "RESTful services, Kubernetes", "strategy": "keyword_injection",
+    })
+
+    assert seen["addable"] == ["Kubernetes"]
+    assert "Python, React, C++, Kubernetes" in lines(result["edited_resume_path"])
+    assert result["edits_rejected"] == {}
+    assert result["skills_added"] == ["Kubernetes"]
+    assert result["confirmed_skills"] == ["Kubernetes"]
+    assert "Kubernetes" not in result["skills_not_added"]

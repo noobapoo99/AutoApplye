@@ -10,13 +10,21 @@ from typing import Any
 import numpy as np
 from docx import Document
 
-from agents.base import RESUME_STRATEGIES, AgentFactory, BaseAgent, drop_unsupported_edits, strategy_label
+from agents.base import (
+    RESUME_STRATEGIES,
+    AgentFactory,
+    BaseAgent,
+    _mentions,
+    addable_skills,
+    drop_unsupported_edits,
+    strategy_label,
+)
 from core.config import get_settings
 from core.docx_edit import keep_right_aligned_part, set_text_keep_format
 from core.keyword_coverage import coverage, job_keywords
 from core.queue import JD_READY, queue_manager
 from core.resume_guidelines import check_guidelines, estimate_pages, fit_to_paragraph, fits_like_original
-from core.resume_store import DATA_DIR
+from core.resume_store import DATA_DIR, get_extra_skills
 from core.resume_store import get_resume_text as _get_resume_text
 from core.tracking import RESUME, StageTracker
 from core.websocket import ws_manager
@@ -157,6 +165,9 @@ class ResumeEditorAgent(BaseAgent):
             details["strategy_requested"] = requested
 
         notes = []
+        if result.get("skills_added"):
+            notes.append(f"added from your extra skills: {', '.join(result['skills_added'][:6])}")
+            details["skills_added"] = result["skills_added"]
         not_added = result.get("skills_not_added") or []
         if not_added:
             notes.append(f"not added (not on your resume): {', '.join(not_added[:6])}")
@@ -284,6 +295,10 @@ class ResumeEditorAgent(BaseAgent):
         gap_analysis = await self._identify_gaps(resume_text, required_skills, jd_prompt)
         present_skills = self._normalize_required_skills(gap_analysis.get("present_skills"))
         gap_skills = self._normalize_required_skills(gap_analysis.get("missing_skills"))
+        # Skills the user confirmed having (Settings → Extra skills) may be added
+        # to the skills section even though the base resume doesn't show them.
+        extra_skills = get_extra_skills()
+        addable = addable_skills(gap_skills, extra_skills)
 
         await ws_manager.publish_event(
             "agent_progress",
@@ -295,7 +310,7 @@ class ResumeEditorAgent(BaseAgent):
         )
         try:
             edit_result = await asyncio.wait_for(
-                strategy.edit(resume_text, jd_prompt, gap_skills),
+                strategy.edit(resume_text, jd_prompt, gap_skills, addable=addable),
                 # Long enough to wait out one Groq rate limit (it asks for ~30s).
                 timeout=LLM_STEP_TIMEOUT_SECONDS
             )
@@ -310,7 +325,7 @@ class ResumeEditorAgent(BaseAgent):
             candidate_sections.setdefault("Summary", edit_result["new_summary"])
         if edit_result.get("reordered_skills"):
             candidate_sections.setdefault("Technical Skills", "\n".join(edit_result["reordered_skills"]))
-        _, rejected = drop_unsupported_edits(candidate_sections, resume_text, gap_skills)
+        _, rejected = drop_unsupported_edits(candidate_sections, resume_text, gap_skills, extra_skills)
         rewritten: list[str] = []
         if strategy_name == "keyword_injection":
             # Keyword edits only: discard sections the AI rewrote more heavily.
@@ -372,6 +387,11 @@ class ResumeEditorAgent(BaseAgent):
         coverage_after = coverage(keywords, edited_text)
         needs_human_review, flag_reason = self._review_decision(coverage_after, match_score_after)
         changes_made = self._normalize_string_list(edit_result.get("changes"))
+        skills_added = [
+            skill for skill in addable
+            if _mentions(edited_text, skill) and not _mentions(resume_text, skill)
+        ]
+        not_added = [skill for skill in not_added if skill not in skills_added]
 
         result = dict(payload_dict)
         result.update(
@@ -404,6 +424,8 @@ class ResumeEditorAgent(BaseAgent):
                 "edits_rejected": {k: v for k, v in rejected.items() if v},
                 "edits_rewritten": rewritten,
                 "skills_not_added": not_added,
+                "skills_added": skills_added,
+                "confirmed_skills": addable,
                 "edits_off_template": saved.get("off_template") or [],
                 "lines_kept_for_length": saved.get("kept_for_length") or [],
                 "guideline_issues": saved.get("guideline_issues") or [],

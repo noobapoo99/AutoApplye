@@ -87,3 +87,11 @@ def mock_queue():
         async def consume(self, queue_key, handler):
             pass
     return FakeQueue()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_extra_skills(tmp_path, monkeypatch):
+    """Tests never read the user's own extra skills list."""
+    import core.resume_store as resume_store
+
+    monkeypatch.setattr(resume_store, "EXTRA_SKILLS_PATH", tmp_path / "extra_skills.json")

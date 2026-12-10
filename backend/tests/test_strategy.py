@@ -13,7 +13,7 @@ class FakeStrategy:
         self.label = name.replace("_", " ").title()
         self.calls = 0
 
-    async def edit(self, resume_text, jd_text, gap_skills):
+    async def edit(self, resume_text, jd_text, gap_skills, addable=None):
         self.calls += 1
         return {"edited_sections": {}, "changes": [f"edited by {self.strategy_name}"]}
 

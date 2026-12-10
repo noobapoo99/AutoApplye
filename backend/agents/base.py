@@ -195,6 +195,7 @@ class ResumeEditStrategy(Protocol):
         resume_text: str,
         jd_text: str,
         gap_skills: list[str],
+        addable: list[str] | None = None,
     ) -> dict[str, Any]:
         ...
 
@@ -254,11 +255,25 @@ class KeywordInjectionStrategy:
         resume_text: str,
         jd_text: str,
         gap_skills: list[str],
+        addable: list[str] | None = None,
     ) -> dict[str, Any]:
+        addable = [skill for skill in (addable or []) if skill in gap_skills]
+        not_addable = [skill for skill in gap_skills if skill not in addable]
+        add_rule = (
+            "- 'Confirmed skills' below are skills the candidate has but the resume doesn't "
+            "list yet. You MAY add them, only to an existing line of the Technical Skills "
+            "section that fits (e.g. a language to 'Languages:'), never as a new line, and "
+            "keep each line about as long as it was: add only the ones this job asks for "
+            "most, and drop a less relevant item from that line if needed. List each one "
+            "you add in 'added_skills'.\n"
+            if addable else ""
+        )
         system = (
             "You are a strictly factual resume editor. You may only reword what the "
             "resume already shows. Never add a skill, tool, technology, credential or "
-            "experience the resume does not already demonstrate. Return JSON only."
+            "experience the resume does not already demonstrate"
+            + (" (the only exception: the listed confirmed skills)" if addable else "")
+            + ". Return JSON only."
         )
         prompt = (
             "Edit KEYWORDS ONLY so this resume uses the job's terms. Nothing else changes.\n"
@@ -270,21 +285,24 @@ class KeywordInjectionStrategy:
             "add sections (no summary).\n"
             "- The 'missing skills' below are NOT on the resume. Do not add them, not even "
             "to the skills list. Put each one in 'not_added'.\n"
+            f"{add_rule}"
             "- Return a section only if you changed a keyword in it, with ALL its lines.\n\n"
             f"{guidelines_prompt()}\n\n"
-            f"Missing skills (do not add): {json.dumps(gap_skills, ensure_ascii=False)}\n\n"
-            "Resume text:\n"
+            f"Missing skills (do not add): {json.dumps(not_addable, ensure_ascii=False)}\n\n"
+            + (f"Confirmed skills (may add): {json.dumps(addable, ensure_ascii=False)}\n\n" if addable else "")
+            + "Resume text:\n"
             f"{resume_text}\n\n"
             "Job description:\n"
             f"{jd_text}\n\n"
             "Return a JSON object with this exact shape (omit sections you don't change):\n"
             '{"edited_sections": {"Technical Skills": "full updated section", "Experience": "full updated section"}, '
-            '"changes": ["what was reworded"], "not_added": ["missing skills left out"]}'
+            '"changes": ["what was reworded"], "not_added": ["missing skills left out"], '
+            '"added_skills": ["confirmed skills added"]}'
         )
         result = await _complete_json_response(llm=self.llm, prompt=prompt, system=system)
         if "edited_sections" not in result or "changes" not in result:
             raise ValueError("KeywordInjectionStrategy response is missing required keys")
-        result.setdefault("not_added", list(gap_skills))
+        result.setdefault("not_added", list(not_addable))
         return result
 
 
@@ -301,6 +319,7 @@ class SkillsReorderStrategy:
         resume_text: str,
         jd_text: str,
         gap_skills: list[str],
+        addable: list[str] | None = None,  # reorder never adds skills
     ) -> dict[str, Any]:
         system = (
             "You are a factual resume editor. Reorder the skills section to prioritize "
@@ -338,22 +357,32 @@ def _mentions(text: str, skill: str) -> bool:
     return bool(skill.strip()) and re.search(pattern, text, re.IGNORECASE) is not None
 
 
+def addable_skills(missing_skills: list[str], extra_skills: list[str] | None) -> list[str]:
+    """Missing skills the user confirmed they have (their extra skills list)."""
+    confirmed = "\n".join(extra_skills or [])
+    return [skill for skill in missing_skills if _mentions(confirmed, skill)]
+
+
 def drop_unsupported_edits(
     edited_sections: dict[str, Any],
     resume_text: str,
     missing_skills: list[str],
+    extra_skills: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, list[str]]]:
     """
     Safety net for every strategy: discard any edited section that names a skill
-    the gap analysis says is missing and the original resume never mentions.
+    the gap analysis says is missing and neither the original resume nor the
+    user's extra skills list mentions.
     Returns (kept sections, {rejected section: skills it tried to add}).
     """
+    allowed = set(addable_skills(missing_skills, extra_skills))
     kept: dict[str, Any] = {}
     rejected: dict[str, list[str]] = {}
     for section, content in (edited_sections or {}).items():
         added = [
             skill for skill in missing_skills
-            if _mentions(str(content), skill) and not _mentions(resume_text, skill)
+            if skill not in allowed
+            and _mentions(str(content), skill) and not _mentions(resume_text, skill)
         ]
         if added:
             rejected[section] = added

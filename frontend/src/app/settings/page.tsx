@@ -1,5 +1,6 @@
 "use client";
 
+import ExtraSkills from "@/components/settings/ExtraSkills";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Upload,
@@ -311,6 +312,8 @@ export default function SettingsPage() {
           )}
         </div>
       </section>
+
+      <ExtraSkills />
     </div>
   );
 }

@@ -56,6 +56,13 @@ new columns on existing tables won't appear automatically.
   (label "Keyword alignment", default) and `skills_reorder`. Summary rewrite
   was removed. Never add sections (no Summary). Never add skills the resume
   doesn't show.
+- **Extra skills** (Settings card, `GET/PUT /api/resume/extra-skills`, stored in
+  gitignored `backend/data/extra_skills.json`): skills the user confirmed having
+  that the resume doesn't list (first filled from their GitHub repos, 2026-12-10).
+  Missing job skills on this list are passed to keyword_injection as "confirmed
+  skills (may add)", only into existing Technical Skills lines; the safety net
+  allows them; result has `skills_added` and `confirmed_skills` (also given to
+  the fact-check as a source).
 - Safety nets in `resume_agent.py`: `drop_unsupported_edits` (no invented
   skills), `keyword_only_edits` (same line count, each line ≥60% similar).
 - Edits are applied with `set_text_keep_format` so bold/links/tabs survive.
@@ -77,7 +84,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (197 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (201 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
@@ -86,7 +93,7 @@ new columns on existing tables won't appear automatically.
 - Do each change on a branch, then fast-forward merge into `main`; push only
   when the user says so. Commit messages end with the Co-Authored-By line.
 - Never commit `backend/.env`, `backend/data/base_resume.docx`,
-  `backend/data/user_profile.json` or `backend/data/resumes/` (all gitignored).
+  `backend/data/user_profile.json`, `backend/data/extra_skills.json` or `backend/data/resumes/` (all gitignored).
   Never put real keys or the user's contact details in code or tests.
 - History was purged of personal data on 2026-11-30 (force-pushed). Other
   clones must re-clone.

@@ -333,6 +333,7 @@ class HallucinationScorer:
     _PASSTHROUGH = (
         "jd_text", "raw_text", "resume_text", "screenshot_b64", "research_results",
         "hallucination_check",  # an earlier stage's own check, not this stage's claims
+        "confirmed_skills",  # the user's own list, a source for the check
     )
     _OUTPUT_LIMIT = 6000
     _SOURCE_LIMIT = 6000
@@ -363,6 +364,10 @@ class HallucinationScorer:
         resume = output.get("resume_text") if isinstance(output, dict) else None
         if resume and isinstance(source_data, dict) and "resume_text" not in source_data:
             source_data = {"candidate_resume": resume, **source_data}
+        confirmed = output.get("confirmed_skills") if isinstance(output, dict) else None
+        if confirmed and isinstance(source_data, dict):
+            # Skills the candidate confirmed having that the resume doesn't list yet.
+            source_data = {"candidate_confirmed_skills": confirmed, **source_data}
         serialized_output = json.dumps(produced, default=str, ensure_ascii=False)[: self._OUTPUT_LIMIT]
         serialized_source = json.dumps(source_data, default=str, ensure_ascii=False)[: self._SOURCE_LIMIT]
         criteria = "\n".join(f"- {key}: {description}" for key, description in self.CRITERIA)

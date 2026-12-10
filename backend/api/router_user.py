@@ -3,11 +3,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
+from pydantic import BaseModel
 
 from api.schemas import UserDataRequest
 from core.resume_store import (
+    get_extra_skills,
     get_resume_metadata,
     get_user_profile,
+    save_extra_skills,
     save_resume,
     save_user_profile,
 )
@@ -74,3 +77,18 @@ async def save_profile(request: UserDataRequest) -> dict[str, Any]:
     profile_data = request.model_dump(exclude_none=True)
     saved = save_user_profile(profile_data)
     return {"status": "ok", **saved}
+
+
+class ExtraSkillsRequest(BaseModel):
+    skills: list[str]
+
+
+@router.get("/resume/extra-skills")
+async def extra_skills() -> dict[str, Any]:
+    """Skills you have that the base resume doesn't show; tailoring may add them."""
+    return {"skills": get_extra_skills()}
+
+
+@router.put("/resume/extra-skills")
+async def update_extra_skills(request: ExtraSkillsRequest) -> dict[str, Any]:
+    return {"status": "ok", "skills": save_extra_skills(request.skills)}

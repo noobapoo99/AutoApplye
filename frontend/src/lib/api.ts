@@ -227,3 +227,18 @@ export async function restoreResults(runId: string, resultIds: string[]): Promis
   const { data } = await api.post("/api/jobs/results/restore", { run_id: runId, result_ids: resultIds });
   return data;
 }
+
+
+// ---------------------------------------------------------------------------
+// Extra skills: skills you have that the base resume doesn't show
+// ---------------------------------------------------------------------------
+
+export async function getExtraSkills(): Promise<string[]> {
+  const { data } = await api.get<{ skills: string[] }>("/api/resume/extra-skills");
+  return data.skills ?? [];
+}
+
+export async function saveExtraSkills(skills: string[]): Promise<string[]> {
+  const { data } = await api.put<{ skills: string[] }>("/api/resume/extra-skills", { skills });
+  return data.skills ?? [];
+}

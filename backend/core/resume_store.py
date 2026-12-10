@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 RESUME_PATH = DATA_DIR / "base_resume.docx"
 PROFILE_PATH = DATA_DIR / "user_profile.json"
+EXTRA_SKILLS_PATH = DATA_DIR / "extra_skills.json"
 GMAIL_TOKEN_PATH = DATA_DIR / "gmail_token.json"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -215,6 +216,43 @@ def save_user_profile(profile: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Extra skills: skills the user has that the base resume doesn't show
+# ---------------------------------------------------------------------------
+
+def _clean_skills(skills: list[Any]) -> list[str]:
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in skills or []:
+        skill = " ".join(str(item).split()).strip(" ,;")
+        if skill and skill.lower() not in seen:
+            seen.add(skill.lower())
+            cleaned.append(skill)
+    return cleaned
+
+
+def get_extra_skills() -> list[str]:
+    """Skills the user confirmed they have; tailoring may add these to the resume."""
+    if not EXTRA_SKILLS_PATH.exists():
+        return []
+    try:
+        data = json.loads(EXTRA_SKILLS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        logger.exception("Failed to read extra skills")
+        return []
+    return _clean_skills(data.get("skills", []) if isinstance(data, dict) else data)
+
+
+def save_extra_skills(skills: list[Any]) -> list[str]:
+    """Persist the extra skills list (trimmed, de-duplicated) and return it."""
+    cleaned = _clean_skills(skills)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    EXTRA_SKILLS_PATH.write_text(
+        json.dumps({"skills": cleaned}, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return cleaned
+
+
+# ---------------------------------------------------------------------------
 # Gmail OAuth credentials
 # ---------------------------------------------------------------------------
 
@@ -241,6 +279,9 @@ __all__ = [
     "DATA_DIR",
     "RESUME_PATH",
     "PROFILE_PATH",
+    "EXTRA_SKILLS_PATH",
+    "get_extra_skills",
+    "save_extra_skills",
     "GMAIL_TOKEN_PATH",
     "save_gmail_credentials",
     "get_gmail_credentials",
