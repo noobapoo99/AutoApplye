@@ -129,7 +129,9 @@ class OllamaClient:
         self._down_until = time.monotonic() + self.DOWN_FOR_SECONDS
 
     @with_exponential_backoff()
-    async def complete(self, prompt: str, system: str | None = None) -> str:
+    async def complete(
+        self, prompt: str, system: str | None = None, temperature: float | None = None
+    ) -> str:
         import httpx
 
         url = f"{settings.ollama_url.rstrip('/')}/api/chat"
@@ -143,6 +145,8 @@ class OllamaClient:
             "messages": messages,
             "stream": False,
         }
+        if temperature is not None:
+            payload["options"] = {"temperature": temperature, "seed": 0}
 
         async with httpx.AsyncClient(timeout=120.0) as client:
             response = await client.post(url, json=payload)
@@ -181,7 +185,13 @@ class GroqClient:
         return self._client
 
     @with_exponential_backoff()
-    async def complete(self, prompt: str, system: str | None = None, model: str | None = None) -> str:
+    async def complete(
+        self,
+        prompt: str,
+        system: str | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+    ) -> str:
         model = model or settings.groq_model
         messages: list[dict[str, str]] = []
         if system:
@@ -194,6 +204,8 @@ class GroqClient:
             # Reasoning models spend tokens thinking before they answer.
             max_tokens=4096,
             **({"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}),
+            # temperature 0 + a fixed seed: the same answer for the same prompt, as far as the API allows.
+            **({"temperature": temperature, "seed": 0} if temperature is not None else {}),
         )
         content = response.choices[0].message.content
         if not content:
@@ -250,18 +262,25 @@ class LLMClient:
         system: str | None = None,
         use_cache: bool = True,
         model: str | None = None,
+        temperature: float | None = None,
     ) -> str:
         # Try Groq first, and if it fails (rate limit, etc), fallback to Ollama locally.
         # ``model`` picks a Groq model for this call (default: GROQ_MODEL).
         try:
-            return await self._groq.complete(prompt=prompt, system=system, model=model)
+            return await self._groq.complete(
+                prompt=prompt, system=system, model=model,
+                **({"temperature": temperature} if temperature is not None else {}),
+            )
         except Exception as exc:
             logger.warning("Groq completion failed, falling back to Ollama: %s", exc)
             groq_error = exc
         try:
             if not await self._ollama.available():
                 raise ConnectionError(f"Ollama is not reachable at {settings.ollama_url}")
-            return await self._ollama.complete(prompt=prompt, system=system)
+            return await self._ollama.complete(
+                prompt=prompt, system=system,
+                **({"temperature": temperature} if temperature is not None else {}),
+            )
         except Exception as exc:
             # Name both failures: the Ollama error alone hides why Groq wasn't used.
             raise RuntimeError(

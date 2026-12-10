@@ -94,6 +94,16 @@ async def upsert_job(payload: dict[str, Any]) -> str:
 # CompanyResearch
 # ---------------------------------------------------------------------------
 
+async def get_stored_keywords(job_id: str) -> Any:
+    """The keywords research stored for this job last time (None if none)."""
+    async with AsyncSessionLocal() as session:
+        return await session.scalar(
+            select(CompanyResearch.required_skills_extended).where(
+                CompanyResearch.job_id == job_id
+            )
+        )
+
+
 async def upsert_research(payload: dict[str, Any]) -> str:
     """
     Insert or update a CompanyResearch row from a research agent payload.

@@ -77,7 +77,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (181 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (193 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
@@ -102,6 +102,15 @@ new columns on existing tables won't appear automatically.
   barely moves with keyword edits (~0.001), so it's shown for reference only.
   On the first two real jobs tailoring gained no keywords: the missing ones were
   skills the resume doesn't show.
+- Job keywords are stable: research extracts them from the job text alone
+  (`_job_keywords`, temperature 0 + seed), keeps only ones the posting names
+  (`ground_keywords`, in posting order, vague words like "frameworks" dropped),
+  stores them in `company_research.required_skills_extended`, and a re-run reuses
+  them (`pinned_keywords`: ≥3 and ≥80% still in the posting). `keywords_source`:
+  kept | job text | research (fallback). Same Barclays text → same 6 keywords 3/3 runs.
+- Scrape fails taken-down postings (`closed_posting_phrase`: "no longer exists"…);
+  the old 14-vs-7 keyword swing on NetApp was the model inventing skills from a
+  "job post no longer exists" page. Page text kept: 15,000 chars (was 5,000).
 - Fact-check ("hallucination", `core/llm.py` HallucinationScorer): one call per
   stage on `GROQ_CHECK_MODEL` (default gpt-oss-120b; the 20b model flip-flopped),
   judging only the fields a stage produced, with the candidate resume as source.

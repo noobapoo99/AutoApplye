@@ -11,6 +11,7 @@ import httpx
 
 from agents.base import AgentFactory, BaseAgent
 from core.config import get_settings
+from core.keyword_coverage import ground_keywords, pinned_keywords
 from core.llm import llm_client, with_exponential_backoff
 from core.queue import JD_ENRICHED, queue_manager
 from core.redis_client import cache_get, cache_set, make_cache_key
@@ -208,8 +209,11 @@ class CompanyResearchAgent(BaseAgent):
         if result.get("needs_human_review"):
             super().summarize(result, tracker)
             return
+        keywords = result.get("required_skills_extended") or []
         tracker.succeed(
-            f"Researched {result.get('company_name') or 'company'}",
+            f"Researched {result.get('company_name') or 'company'}"
+            + (f" · {len(keywords)} job keywords ({result.get('keywords_source')})" if keywords else ""),
+            keywords=keywords or None,
             recommendation=result.get("recommendation") or None,
             salary_range=result.get("salary_range") or None,
             red_flags=result.get("red_flags") or None,
@@ -263,6 +267,7 @@ class CompanyResearchAgent(BaseAgent):
                 summaries[source_name] = summary
 
         synthesis = await self._synthesize(company, role, summaries, jd_text)
+        keywords, keywords_source = await self._job_keywords(job_id, jd_text, synthesis)
         all_summaries_text = self._join_summaries(summaries)
         embedding_text = self._build_embedding_text(jd_text, all_summaries_text)
         embedding_status = await self._store_embeddings(
@@ -284,7 +289,8 @@ class CompanyResearchAgent(BaseAgent):
             "glassdoor_summary": str(glassdoor_result.get("summary") or ""),
             "linkedin_summary": str(research_results.get("linkedin", {}).get("summary") or ""),
             "synthesis": synthesis,
-            "required_skills_extended": synthesis.get("key_skills_extended", []),
+            "required_skills_extended": keywords,
+            "keywords_source": keywords_source,
             "salary_range": str(
                 synthesis.get("salary_range")
                 or glassdoor_result.get("salary_range")
@@ -341,6 +347,56 @@ class CompanyResearchAgent(BaseAgent):
         if not isinstance(organic_results, list):
             return []
         return [result for result in organic_results if isinstance(result, dict)]
+
+    # Skills named in a posting, for keyword coverage. Taken from the job text
+    # alone (company research would make the list vary run to run).
+    KEYWORDS_PROMPT = (
+        "List the specific skills this job description names as requirements or "
+        "nice-to-haves: languages, frameworks, libraries, databases, cloud and "
+        "tools by name (e.g. Java, React, PostgreSQL, AWS), and concrete "
+        "engineering practices (e.g. unit testing, code reviews, CI/CD). Write "
+        "each exactly as the job description writes it. Leave out generic words "
+        "(frameworks, tools, scalable, maintainable, deployment, production), soft "
+        "skills, degrees, years and duties. At most 20. "
+        'Return JSON only: {{"keywords": []}}.\n\nJob description:\n{jd}'
+    )
+    MIN_KEYWORDS = 3
+
+    async def _job_keywords(
+        self, job_id: str, jd_text: str, synthesis: dict[str, Any]
+    ) -> tuple[list[str], str]:
+        """
+        The job's keywords and where they came from. The same job keeps the same
+        list across re-runs ("kept"); otherwise they are extracted from the job
+        text at temperature 0 ("job text"). Every keyword must be named in the
+        posting, and the list is in the posting's order, so it is stable.
+        """
+        try:
+            from db.persistence import get_stored_keywords
+
+            kept = pinned_keywords(await get_stored_keywords(job_id), jd_text, self.MIN_KEYWORDS)
+            if kept:
+                return kept, "kept"
+        except Exception as exc:
+            logger.warning("Could not read stored keywords for %s: %s", job_id, exc)
+
+        if jd_text.strip():
+            try:
+                response = await self.llm.complete(
+                    prompt=self.KEYWORDS_PROMPT.format(jd=jd_text[:15000]),
+                    system="You extract skill keywords from job descriptions. Return JSON only.",
+                    use_cache=False,
+                    temperature=0,
+                )
+                extracted = ground_keywords(
+                    self._parse_json_object(response).get("keywords"), jd_text
+                )
+                if len(extracted) >= self.MIN_KEYWORDS:
+                    return extracted, "job text"
+            except Exception as exc:
+                logger.warning("Keyword extraction failed for %s: %s", job_id, exc)
+
+        return ground_keywords(synthesis.get("key_skills_extended"), jd_text), "research"
 
     async def _synthesize(
         self,

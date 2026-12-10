@@ -49,6 +49,28 @@ RENDER_TIMEOUT_MS = 20_000
 RENDER_POLL_MS = 500
 # Less text than this isn't a job posting: fail instead of tailoring to nothing.
 MIN_JOB_TEXT_CHARS = 200
+# How much page text is kept and read. Career sites put long menus (every
+# country, every office) before the posting, so this is generous.
+MAX_JOB_TEXT_CHARS = 15000
+# What career sites say when a posting has been taken down.
+CLOSED_POSTING_PHRASES = (
+    "no longer exists",
+    "no longer available",
+    "no longer accepting applications",
+    "position has been filled",
+    "this job has expired",
+    "job has been closed",
+    "posting has closed",
+    "page you are looking for doesn't exist",
+    "page you are looking for does not exist",
+    "page you are looking for doesn\u2019t exist",
+)
+
+
+def closed_posting_phrase(text: str) -> str | None:
+    """The phrase that says this posting was taken down, if the page has one."""
+    lowered = text.lower()
+    return next((p for p in CLOSED_POSTING_PHRASES if p in lowered), None)
 
 
 @AgentFactory.register("scrape")
@@ -141,6 +163,12 @@ class JobScrapeAgent(BaseAgent):
                     f"{RENDER_TIMEOUT_MS // 1000}s). It may need a login, block automated browsers, "
                     "or the posting may be closed."
                 )
+            gone = closed_posting_phrase(dom_text)
+            if gone:
+                raise ValueError(
+                    f'The posting has been taken down (the page says "{gone}"). '
+                    "Nothing to apply to."
+                )
             combined_text = self._combine_text(dom_text, ocr_text)
             structured = await self._extract_structured(combined_text, url)
 
@@ -148,7 +176,7 @@ class JobScrapeAgent(BaseAgent):
             result = {
                 "job_id": job_id,
                 "source_url": url,
-                "raw_text": combined_text[:5000],
+                "raw_text": combined_text[:MAX_JOB_TEXT_CHARS],
                 "screenshot_path": str(screenshot_path),
                 "screenshot_b64": self._img_to_b64(screenshot_path),
                 "external_apply_url": external_apply_url,
@@ -238,7 +266,7 @@ class JobScrapeAgent(BaseAgent):
             '"summary": "Brief 1-2 sentence job overview"'
             "}\n\n"
             "Job text:\n"
-            f"{text[:5000]}"
+            f"{text[:MAX_JOB_TEXT_CHARS]}"
         )
 
         try:

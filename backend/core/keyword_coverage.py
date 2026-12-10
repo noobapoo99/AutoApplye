@@ -33,6 +33,14 @@ _ALIASES = {
     "machine": {"ml"}, "learning": {"ml"},
     "oop": {"oops"}, "oops": {"oop"},
 }
+# Words that alone don't name a skill ("frameworks", "scalable"): a keyword
+# made only of these (and generic words) is dropped from a job's list.
+_VAGUE = {
+    "framework", "tool", "technology", "technologie", "language", "platform", "system",
+    "solution", "application", "production", "deployment", "scalable", "maintainable",
+    "reliable", "robust", "quality", "code", "software", "engineering", "industry",
+    "aligned", "modern", "best", "high", "performance",
+}
 _HYPHENS = re.compile(r"[‐-―−]")
 _TOKEN = re.compile(r"[a-z0-9][a-z0-9+#.]*")
 
@@ -107,6 +115,55 @@ def job_keywords(*sources: Any) -> list[str]:
     return []
 
 
+def _first_position(keyword: str, text: str) -> int:
+    """Where the job text first mentions the keyword (for a stable order)."""
+    positions = []
+    for part in re.split(r"[/|]|\bor\b", keyword):
+        words = _TOKEN.findall(_norm(part).replace("-", " "))
+        needed = [w for w in words if _stem(w) not in _GENERIC] or words
+        if needed:
+            match = re.search(r"(?<![a-z0-9])" + re.escape(needed[0].rstrip(".")), text)
+            if match:
+                positions.append(match.start())
+    return min(positions) if positions else len(text)
+
+
+def _is_vague(keyword: str) -> bool:
+    words = {_stem(w) for w in _TOKEN.findall(_norm(keyword).replace("-", " "))}
+    return words <= (_VAGUE | _GENERIC | {"programming"})
+
+
+def ground_keywords(candidates: Any, jd_text: str, limit: int = MAX_KEYWORDS) -> list[str]:
+    """
+    The candidates the job text actually names, deduplicated, in the order the
+    job text first mentions them. The same candidates and text always give the
+    same list, and a keyword the posting doesn't name can't sneak in.
+    """
+    text = _norm(jd_text or "")
+    kept = [
+        k for k in job_keywords(candidates)[:100]
+        if not _is_vague(k) and is_covered(k, jd_text or "")
+    ]
+    order = {k: (_first_position(k, text), i) for i, k in enumerate(kept)}
+    return sorted(kept, key=order.__getitem__)[:limit]
+
+
+def pinned_keywords(stored: Any, jd_text: str, min_keywords: int = 3) -> list[str] | None:
+    """
+    The keywords already stored for this job, if they still describe it: at
+    least ``min_keywords`` of them, and at least 80% still named in the job
+    text. Otherwise None (extract afresh). Lists made before keywords were
+    grounded in the posting usually fail this, and are replaced once.
+    """
+    stored_list = job_keywords(stored)
+    if not stored_list:
+        return None
+    still_named = [k for k in stored_list if is_covered(k, jd_text or "")]
+    if len(still_named) < min_keywords or len(still_named) < 0.8 * len(stored_list):
+        return None
+    return still_named
+
+
 def coverage(keywords: list[str], resume_text: str) -> dict[str, Any]:
     """{"covered", "missing", "total", "ratio"} for a resume against the job's keywords."""
     covered = [k for k in keywords if is_covered(k, resume_text)]
@@ -120,4 +177,6 @@ def coverage(keywords: list[str], resume_text: str) -> dict[str, Any]:
     }
 
 
-__all__ = ["MAX_KEYWORDS", "coverage", "is_covered", "job_keywords"]
+__all__ = [
+    "MAX_KEYWORDS", "coverage", "ground_keywords", "is_covered", "job_keywords", "pinned_keywords",
+]
