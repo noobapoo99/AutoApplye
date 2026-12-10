@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     RATE_LIMIT_LEAK_RATE: float
     HALLUCINATION_THRESHOLD: float
     RESUME_MATCH_THRESHOLD: float
+    # Flag a tailored resume for review when it covers less than this share of
+    # the job's keywords (used when the job has at least 3 keywords).
+    KEYWORD_COVERAGE_THRESHOLD: float = 0.5
     RESUME_DIR: str = "data/resumes"
 
     @property
@@ -113,6 +116,10 @@ class Settings(BaseSettings):
     @property
     def resume_match_threshold(self) -> float:
         return self.RESUME_MATCH_THRESHOLD
+
+    @property
+    def keyword_coverage_threshold(self) -> float:
+        return self.KEYWORD_COVERAGE_THRESHOLD
 
 
 @lru_cache

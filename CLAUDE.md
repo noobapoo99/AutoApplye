@@ -13,7 +13,7 @@ User picks listings ─POST /api/jobs/results/start {strategy}─► jd.scrape
   scrape worker   (agents/scrape_agent.py)    : Playwright + OCR + LLM extract ─► jd.raw
   research worker (agents/research_agent.py)  : company research               ─► jd.enriched
   resume worker   (agents/resume_agent.py)    : keyword tailoring of .docx     ─► jd.ready
-                                                (score < 0.65 → Flagged page, DB status flagged_human)
+                                                (keyword coverage < 50% → Flagged page, DB status flagged_human)
   application worker (agents/application_agent.py): fills forms, uploads tailored .docx
   gmail worker: polls Gmail for replies to applied jobs (needs OAuth via /auth/gmail)
 Failed messages → dlq.* queues. Every stage is tracked (see Runs page).
@@ -77,7 +77,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (159 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (181 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
@@ -95,7 +95,13 @@ new columns on existing tables won't appear automatically.
 - Ran end-to-end once (Barclays, Workday, 2026-11-30): scrape → research → resume
   work; apply stops at Workday's sign-in/create-account wall. Jobs the bot can't
   submit go to Flagged with the reason and an "Apply page" link.
-- With measured scores, the 0.65 flag threshold may need tuning.
+- Flagging uses keyword coverage (`core/keyword_coverage.py`): share of the job's
+  key skills (research's `required_skills_extended`) the tailored resume mentions;
+  `KEYWORD_COVERAGE_THRESHOLD` (default 0.5). Jobs with < 3 keywords fall back to
+  the embedding match (`RESUME_MATCH_THRESHOLD`, 0.2 in .env). The embedding match
+  barely moves with keyword edits (~0.001), so it's shown for reference only.
+  On the first two real jobs tailoring gained no keywords: the missing ones were
+  skills the resume doesn't show.
 - Fact-check ("hallucination", `core/llm.py` HallucinationScorer): one call per
   stage on `GROQ_CHECK_MODEL` (default gpt-oss-120b; the 20b model flip-flopped),
   judging only the fields a stage produced, with the candidate resume as source.

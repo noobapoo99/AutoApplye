@@ -13,6 +13,7 @@ from docx import Document
 from agents.base import RESUME_STRATEGIES, AgentFactory, BaseAgent, drop_unsupported_edits, strategy_label
 from core.config import get_settings
 from core.docx_edit import keep_right_aligned_part, set_text_keep_format
+from core.keyword_coverage import coverage, job_keywords
 from core.queue import JD_READY, queue_manager
 from core.resume_guidelines import check_guidelines, estimate_pages, fit_to_paragraph, fits_like_original
 from core.resume_store import DATA_DIR
@@ -130,11 +131,20 @@ class ResumeEditorAgent(BaseAgent):
         )
         if result.get("score_method") == "rough":
             scores += ", rough: Ollama not running"
+        cov_before, cov_after = result.get("keyword_coverage_before"), result.get("keyword_coverage_after")
+        if isinstance(cov_after, dict) and cov_after.get("total"):
+            before_n = len((cov_before or {}).get("covered") or [])
+            scores = (
+                f"keywords {before_n}/{cov_after['total']} → {len(cov_after['covered'])}/{cov_after['total']}, "
+                + scores
+            )
         used = result.get("strategy_used")
         details = {
             "match_score_before": before,
             "match_score_after": after,
             "score_method": result.get("score_method"),
+            "keyword_coverage_before": result.get("keyword_coverage_before"),
+            "keyword_coverage_after": result.get("keyword_coverage_after"),
             "strategy": used,
             "gap_skills": result.get("gap_skills"),
             "edited_filename": result.get("edited_filename"),
@@ -351,12 +361,11 @@ class ResumeEditorAgent(BaseAgent):
         for skills in rejected.values():
             not_added.extend(s for s in skills if s not in not_added)
 
-        needs_human_review = match_score_after < settings.resume_match_threshold
-        flag_reason = (
-            self._build_flag_reason(match_score_after)
-            if needs_human_review
-            else None
-        )
+        # Keyword coverage: what keyword tailoring actually changes.
+        keywords = job_keywords(required_skills)
+        coverage_before = coverage(keywords, resume_text)
+        coverage_after = coverage(keywords, edited_text)
+        needs_human_review, flag_reason = self._review_decision(coverage_after, match_score_after)
         changes_made = self._normalize_string_list(edit_result.get("changes"))
 
         result = dict(payload_dict)
@@ -372,6 +381,8 @@ class ResumeEditorAgent(BaseAgent):
                 "match_score_before": match_score_before,
                 "match_score_after": match_score_after,
                 "score_method": score_method,
+                "keyword_coverage_before": coverage_before,
+                "keyword_coverage_after": coverage_after,
                 "present_skills": present_skills,
                 "gap_skills": gap_skills,
                 "strategy_used": strategy_name,
@@ -633,6 +644,25 @@ class ResumeEditorAgent(BaseAgent):
         clean_doc.save(str(abs_path))
         return {"path": str(abs_path), "applied": sorted(applied), "unapplied": sorted(requested - applied),
                 "off_template": [], "kept_for_length": [], "guideline_issues": [], "pages": None}
+
+    # Below this many keywords a ratio says little; fall back to the match score.
+    MIN_KEYWORDS_FOR_COVERAGE = 3
+
+    def _review_decision(self, coverage_after: dict[str, Any], match_score_after: float) -> tuple[bool, str | None]:
+        """Flag on keyword coverage when the job lists enough keywords, else on the match score."""
+        total = coverage_after.get("total") or 0
+        if total >= self.MIN_KEYWORDS_FOR_COVERAGE:
+            threshold = settings.keyword_coverage_threshold
+            if coverage_after["ratio"] >= threshold:
+                return False, None
+            missing = ", ".join(coverage_after["missing"][:8])
+            return True, (
+                f"Covers {len(coverage_after['covered'])} of {total} job keywords "
+                f"({coverage_after['ratio']:.0%}), below {threshold:.0%}. Missing: {missing}."
+            )
+        if match_score_after >= settings.resume_match_threshold:
+            return False, None
+        return True, self._build_flag_reason(match_score_after)
 
     def _build_flag_reason(self, match_score_after: float) -> str:
         return (
