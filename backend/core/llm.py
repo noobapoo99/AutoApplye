@@ -92,6 +92,9 @@ class GeminiClient:
 '''
 
 
+EMBED_MAX_CHARS = 8000
+
+
 class OllamaClient:
     # After a failed probe, treat Ollama as down for this long instead of
     # probing (and waiting) on every call.
@@ -161,7 +164,9 @@ class OllamaClient:
         url = f"{settings.ollama_url.rstrip('/')}/api/embed"
         payload = {
             "model": settings.ollama_embedding_model,
-            "input": text,
+            # nomic-embed-text rejects inputs past its context ("input length
+            # exceeds the context length"); ~8,000 characters fit.
+            "input": text[:EMBED_MAX_CHARS],
         }
 
         async with httpx.AsyncClient(timeout=60.0) as client:

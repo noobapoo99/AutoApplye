@@ -52,6 +52,8 @@ MIN_JOB_TEXT_CHARS = 200
 # How much page text is kept and read. Career sites put long menus (every
 # country, every office) before the posting, so this is generous.
 MAX_JOB_TEXT_CHARS = 15000
+# With this much page text, the OCR copy of the screenshot adds nothing.
+DOM_TEXT_ENOUGH_CHARS = 1500
 # What career sites say when a posting has been taken down.
 CLOSED_POSTING_PHRASES = (
     "no longer exists",
@@ -374,6 +376,10 @@ class JobScrapeAgent(BaseAgent):
 
     @staticmethod
     def _combine_text(dom_text: str, ocr_text: str) -> str:
+        # OCR of the screenshot repeats what the page text already says; it is
+        # only worth keeping when the page text is thin (canvas/image pages).
+        if len(dom_text.strip()) >= DOM_TEXT_ENOUGH_CHARS:
+            return dom_text.strip()
         return f"{dom_text.strip()}\n\n--- OCR ---\n\n{ocr_text.strip()}".strip()
 
     @staticmethod

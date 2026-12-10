@@ -205,13 +205,17 @@ async def _complete_json_response(
     prompt: str,
     system: str,
 ) -> dict[str, Any]:
-    response = await llm.complete(prompt=prompt, system=system, use_cache=False)
-    candidate = _extract_json_text(response)
-
-    try:
-        parsed = json.loads(candidate)
-    except json.JSONDecodeError as exc:
-        raise ValueError("LLM response did not contain valid JSON") from exc
+    # A model occasionally writes broken JSON (an unescaped quote); one more
+    # try almost always fixes it.
+    for attempt in range(2):
+        response = await llm.complete(prompt=prompt, system=system, use_cache=False)
+        try:
+            parsed = json.loads(_extract_json_text(response))
+            break
+        except json.JSONDecodeError as exc:
+            if attempt == 1:
+                raise ValueError("LLM response did not contain valid JSON") from exc
+            logger.warning("LLM returned invalid JSON (%s); asking again", exc)
 
     if not isinstance(parsed, dict):
         raise ValueError("LLM response must be a JSON object")

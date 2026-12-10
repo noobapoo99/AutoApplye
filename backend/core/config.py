@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     # Flag a tailored resume for review when it covers less than this share of
     # the job's keywords (used when the job has at least 3 keywords).
     KEYWORD_COVERAGE_THRESHOLD: float = 0.5
+    # Job text sent in resume prompts (Groq's free tier limits tokens per minute).
+    JD_PROMPT_CHARS: int = 8000
     RESUME_DIR: str = "data/resumes"
 
     @property
@@ -120,6 +122,10 @@ class Settings(BaseSettings):
     @property
     def keyword_coverage_threshold(self) -> float:
         return self.KEYWORD_COVERAGE_THRESHOLD
+
+    @property
+    def jd_prompt_chars(self) -> int:
+        return self.JD_PROMPT_CHARS
 
 
 @lru_cache

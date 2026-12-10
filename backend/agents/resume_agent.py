@@ -23,6 +23,7 @@ from core.websocket import ws_manager
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+LLM_STEP_TIMEOUT_SECONDS = 150.0
 
 BACKEND_ROOT = DATA_DIR.parent
 RESUME_DIR = Path(settings.RESUME_DIR)
@@ -242,6 +243,9 @@ class ResumeEditorAgent(BaseAgent):
         company = str(payload_dict.get("company_name") or payload_dict.get("company") or "")
         role = str(payload_dict.get("role_title") or payload_dict.get("role") or "")
         jd_text = str(payload_dict.get("jd_text") or payload_dict.get("raw_text") or "")
+        # Prompts get the start of the job text: long pages would use up Groq's
+        # tokens-per-minute allowance and stall on rate limits.
+        jd_prompt = jd_text[: settings.jd_prompt_chars]
         synthesis = payload_dict.get("synthesis")
         required_skills = self._normalize_required_skills(
             payload_dict.get("required_skills_extended")
@@ -277,7 +281,7 @@ class ResumeEditorAgent(BaseAgent):
             step=2,
             total_steps=5
         )
-        gap_analysis = await self._identify_gaps(resume_text, required_skills, jd_text)
+        gap_analysis = await self._identify_gaps(resume_text, required_skills, jd_prompt)
         present_skills = self._normalize_required_skills(gap_analysis.get("present_skills"))
         gap_skills = self._normalize_required_skills(gap_analysis.get("missing_skills"))
 
@@ -291,8 +295,9 @@ class ResumeEditorAgent(BaseAgent):
         )
         try:
             edit_result = await asyncio.wait_for(
-                strategy.edit(resume_text, jd_text, gap_skills),
-                timeout=60.0
+                strategy.edit(resume_text, jd_prompt, gap_skills),
+                # Long enough to wait out one Groq rate limit (it asks for ~30s).
+                timeout=LLM_STEP_TIMEOUT_SECONDS
             )
         except TimeoutError:
             logger.error("Resume edit strategy timed out for job_id=%s", job_id)
@@ -474,7 +479,7 @@ class ResumeEditorAgent(BaseAgent):
                     ),
                     use_cache=False,
                 ),
-                timeout=45.0
+                timeout=LLM_STEP_TIMEOUT_SECONDS,
             )
             parsed = self._parse_json_object(response)
             return {

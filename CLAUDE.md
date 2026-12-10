@@ -77,7 +77,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (193 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (197 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).
@@ -110,7 +110,12 @@ new columns on existing tables won't appear automatically.
   kept | job text | research (fallback). Same Barclays text → same 6 keywords 3/3 runs.
 - Scrape fails taken-down postings (`closed_posting_phrase`: "no longer exists"…);
   the old 14-vs-7 keyword swing on NetApp was the model inventing skills from a
-  "job post no longer exists" page. Page text kept: 15,000 chars (was 5,000).
+  "job post no longer exists" page. Page text kept: 15,000 chars (was 5,000);
+  the OCR copy is dropped when the page text has ≥1,500 chars (it only repeated it).
+- Groq free tier rate-limits (429, "retry in ~30s"). Resume prompts get the first
+  `JD_PROMPT_CHARS` (8000) of the job text; resume LLM steps time out at 150s;
+  invalid JSON from the model is asked again once. Ollama embeddings are capped
+  at 8,000 chars (nomic-embed-text rejects longer input with a 400).
 - Fact-check ("hallucination", `core/llm.py` HallucinationScorer): one call per
   stage on `GROQ_CHECK_MODEL` (default gpt-oss-120b; the 20b model flip-flopped),
   judging only the fields a stage produced, with the candidate resume as source.
