@@ -63,6 +63,13 @@ new columns on existing tables won't appear automatically.
   skills (may add)", only into existing Technical Skills lines; the safety net
   allows them; result has `skills_added` and `confirmed_skills` (also given to
   the fact-check as a source).
+  Matching is forgiving about wording (`same_skill`, keyword_coverage rules:
+  "PostgreSQL" ~ "PostgreSQL databases", never "SQL" ~ "PostgreSQL"). Offered:
+  the user's own entries for any skill the job wants and the resume lacks, from
+  gap analysis *or* the job's keywords. Result adds `keyword_coverage_possible`
+  (Runs: "up to N with your extra skills") and `extra_skills_not_added`; the
+  flag reason lists those separately ("on your extra skills but not on the page").
+  skills_reorder never adds skills; Apply doesn't use the list.
 - Safety nets in `resume_agent.py`: `drop_unsupported_edits` (no invented
   skills), `keyword_only_edits` (same line count, each line ≥60% similar).
 - Edits are applied with `set_text_keep_format` so bold/links/tabs survive.
@@ -84,7 +91,7 @@ new columns on existing tables won't appear automatically.
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
   automatically (volume mount + --reload); workers don't.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
-  (201 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
+  (205 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`
   while the Docker frontend is running (shared .next folder).
 - Dev deps: `backend/requirements-dev.txt` (pytest, pytest-asyncio, ruff).

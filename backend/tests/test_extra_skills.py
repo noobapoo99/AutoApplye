@@ -35,3 +35,55 @@ async def test_api_round_trip():
         saved = await client.put("/api/resume/extra-skills", json={"skills": ["RAG", "rag", "Neo4j"]})
         assert saved.json()["skills"] == ["RAG", "Neo4j"]
         assert (await client.get("/api/resume/extra-skills")).json() == {"skills": ["RAG", "Neo4j"]}
+
+
+def test_same_skill_is_forgiving_about_wording_only():
+    from agents.base import same_skill
+
+    assert same_skill("PostgreSQL databases", "PostgreSQL")
+    assert same_skill("React.js", "React")
+    assert same_skill("APIs", "REST APIs")
+    assert not same_skill("PostgreSQL", "SQL")
+    assert not same_skill("Google Cloud", "Go")
+    assert not same_skill("Java", "JavaScript")
+
+
+def test_extra_skills_offered_for_job_keywords_too():
+    from agents.base import matching_extra_skills
+
+    extra = ["PostgreSQL", "Go", "Neo4j"]
+    # Gap analysis named nothing; the job's keywords still ask for Postgres.
+    assert matching_extra_skills([] + ["PostgreSQL databases", "Kafka"], extra) == ["PostgreSQL"]
+
+
+@pytest.mark.asyncio
+async def test_keyword_injection_offers_user_wording_and_keeps_rest_missing():
+    from agents.base import KeywordInjectionStrategy
+
+    seen = {}
+
+    class FakeLLM:
+        async def complete(self, **kwargs):
+            seen.update(kwargs)
+            return '{"edited_sections": {}, "changes": []}'
+
+    strategy = KeywordInjectionStrategy()
+    strategy.llm = FakeLLM()
+    result = await strategy.edit("resume", "jd", ["PostgreSQL databases", "Kafka"], addable=["PostgreSQL"])
+    assert 'Confirmed skills (may add): ["PostgreSQL"]' in seen["prompt"]
+    assert 'Missing skills (do not add): ["Kafka"]' in seen["prompt"]
+    assert result["not_added"] == ["Kafka"]
+
+
+def test_flag_reason_names_extra_skills_that_did_not_fit():
+    from agents.resume_agent import ResumeEditorAgent
+
+    agent = ResumeEditorAgent.__new__(ResumeEditorAgent)
+    flagged, reason = agent._review_decision(
+        {"covered": ["Python"], "missing": ["Kafka", "PostgreSQL", "Go"], "total": 4, "ratio": 0.25},
+        0.6,
+        ["PostgreSQL", "Go"],
+    )
+    assert flagged
+    assert "Missing: Kafka." in reason
+    assert "On your extra skills but not on the page (no room): PostgreSQL, Go." in reason

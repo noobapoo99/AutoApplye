@@ -14,14 +14,14 @@ from agents.base import (
     RESUME_STRATEGIES,
     AgentFactory,
     BaseAgent,
-    _mentions,
-    addable_skills,
     drop_unsupported_edits,
+    matching_extra_skills,
+    same_skill,
     strategy_label,
 )
 from core.config import get_settings
 from core.docx_edit import keep_right_aligned_part, set_text_keep_format
-from core.keyword_coverage import coverage, job_keywords
+from core.keyword_coverage import coverage, is_covered, job_keywords
 from core.queue import JD_READY, queue_manager
 from core.resume_guidelines import check_guidelines, estimate_pages, fit_to_paragraph, fits_like_original
 from core.resume_store import DATA_DIR, get_extra_skills
@@ -143,10 +143,11 @@ class ResumeEditorAgent(BaseAgent):
         cov_before, cov_after = result.get("keyword_coverage_before"), result.get("keyword_coverage_after")
         if isinstance(cov_after, dict) and cov_after.get("total"):
             before_n = len((cov_before or {}).get("covered") or [])
-            scores = (
-                f"keywords {before_n}/{cov_after['total']} → {len(cov_after['covered'])}/{cov_after['total']}, "
-                + scores
-            )
+            keywords_note = f"keywords {before_n}/{cov_after['total']} → {len(cov_after['covered'])}/{cov_after['total']}"
+            possible = result.get("keyword_coverage_possible") or {}
+            if len(possible.get("covered") or []) > len(cov_after["covered"]):
+                keywords_note += f" (up to {len(possible['covered'])} with your extra skills)"
+            scores = f"{keywords_note}, " + scores
         used = result.get("strategy_used")
         details = {
             "match_score_before": before,
@@ -154,6 +155,8 @@ class ResumeEditorAgent(BaseAgent):
             "score_method": result.get("score_method"),
             "keyword_coverage_before": result.get("keyword_coverage_before"),
             "keyword_coverage_after": result.get("keyword_coverage_after"),
+            "keyword_coverage_possible": result.get("keyword_coverage_possible"),
+            "extra_skills_not_added": result.get("extra_skills_not_added") or None,
             "strategy": used,
             "gap_skills": result.get("gap_skills"),
             "edited_filename": result.get("edited_filename"),
@@ -297,8 +300,15 @@ class ResumeEditorAgent(BaseAgent):
         gap_skills = self._normalize_required_skills(gap_analysis.get("missing_skills"))
         # Skills the user confirmed having (Settings → Extra skills) may be added
         # to the skills section even though the base resume doesn't show them.
+        # Offered: the user's own entries for any skill the job wants that the
+        # resume lacks, from gap analysis or the job's keywords (research).
         extra_skills = get_extra_skills()
-        addable = addable_skills(gap_skills, extra_skills)
+        keywords = job_keywords(required_skills)
+        missing_keywords = coverage(keywords, resume_text)["missing"]
+        addable = [
+            have for have in matching_extra_skills(gap_skills + missing_keywords, extra_skills)
+            if not is_covered(have, resume_text)
+        ]
 
         await ws_manager.publish_event(
             "agent_progress",
@@ -381,17 +391,28 @@ class ResumeEditorAgent(BaseAgent):
         for skills in rejected.values():
             not_added.extend(s for s in skills if s not in not_added)
 
-        # Keyword coverage: what keyword tailoring actually changes.
-        keywords = job_keywords(required_skills)
+        # Keyword coverage: what keyword tailoring actually changes, and the
+        # most it could reach if every extra skill the job asks for were added.
         coverage_before = coverage(keywords, resume_text)
         coverage_after = coverage(keywords, edited_text)
-        needs_human_review, flag_reason = self._review_decision(coverage_after, match_score_after)
+        coverage_possible = coverage(keywords, resume_text + "\n" + "\n".join(addable))
         changes_made = self._normalize_string_list(edit_result.get("changes"))
         skills_added = [
-            skill for skill in addable
-            if _mentions(edited_text, skill) and not _mentions(resume_text, skill)
+            have for have in addable
+            if is_covered(have, edited_text) and not is_covered(have, resume_text)
         ]
-        not_added = [skill for skill in not_added if skill not in skills_added]
+        # Job keywords the user has (extra skills) that didn't make it onto the page.
+        have_not_added = [
+            k for k in coverage_after["missing"]
+            if any(same_skill(k, have) for have in addable)
+        ]
+        needs_human_review, flag_reason = self._review_decision(
+            coverage_after, match_score_after, have_not_added
+        )
+        not_added = [
+            skill for skill in not_added
+            if not any(same_skill(skill, have) for have in skills_added)
+        ]
 
         result = dict(payload_dict)
         result.update(
@@ -426,6 +447,8 @@ class ResumeEditorAgent(BaseAgent):
                 "skills_not_added": not_added,
                 "skills_added": skills_added,
                 "confirmed_skills": addable,
+                "extra_skills_not_added": have_not_added,
+                "keyword_coverage_possible": coverage_possible,
                 "edits_off_template": saved.get("off_template") or [],
                 "lines_kept_for_length": saved.get("kept_for_length") or [],
                 "guideline_issues": saved.get("guideline_issues") or [],
@@ -675,18 +698,29 @@ class ResumeEditorAgent(BaseAgent):
     # Below this many keywords a ratio says little; fall back to the match score.
     MIN_KEYWORDS_FOR_COVERAGE = 3
 
-    def _review_decision(self, coverage_after: dict[str, Any], match_score_after: float) -> tuple[bool, str | None]:
+    def _review_decision(
+        self,
+        coverage_after: dict[str, Any],
+        match_score_after: float,
+        have_not_added: list[str] | None = None,
+    ) -> tuple[bool, str | None]:
         """Flag on keyword coverage when the job lists enough keywords, else on the match score."""
         total = coverage_after.get("total") or 0
         if total >= self.MIN_KEYWORDS_FOR_COVERAGE:
             threshold = settings.keyword_coverage_threshold
             if coverage_after["ratio"] >= threshold:
                 return False, None
-            missing = ", ".join(coverage_after["missing"][:8])
-            return True, (
+            have = [k for k in coverage_after["missing"] if k in (have_not_added or [])]
+            lacking = [k for k in coverage_after["missing"] if k not in have]
+            reason = (
                 f"Covers {len(coverage_after['covered'])} of {total} job keywords "
-                f"({coverage_after['ratio']:.0%}), below {threshold:.0%}. Missing: {missing}."
+                f"({coverage_after['ratio']:.0%}), below {threshold:.0%}."
             )
+            if lacking:
+                reason += f" Missing: {', '.join(lacking[:8])}."
+            if have:
+                reason += f" On your extra skills but not on the page (no room): {', '.join(have[:8])}."
+            return True, reason
         if match_score_after >= settings.resume_match_threshold:
             return False, None
         return True, self._build_flag_reason(match_score_after)

@@ -6,6 +6,7 @@ import re
 from abc import ABC, abstractmethod
 from typing import Any, Protocol, runtime_checkable
 
+from core.keyword_coverage import is_covered
 from core.llm import hallucination_scorer, llm_client
 from core.resume_guidelines import guidelines_prompt
 from core.tracking import StageTracker, track_stage
@@ -257,8 +258,9 @@ class KeywordInjectionStrategy:
         gap_skills: list[str],
         addable: list[str] | None = None,
     ) -> dict[str, Any]:
-        addable = [skill for skill in (addable or []) if skill in gap_skills]
-        not_addable = [skill for skill in gap_skills if skill not in addable]
+        # ``addable``: the user's own extra skills (their wording) this job asks for.
+        addable = list(addable or [])
+        not_addable = [skill for skill in gap_skills if not any(same_skill(skill, a) for a in addable)]
         add_rule = (
             "- 'Confirmed skills' below are skills the candidate has but the resume doesn't "
             "list yet. You MAY add them, only to an existing line of the Technical Skills "
@@ -357,10 +359,29 @@ def _mentions(text: str, skill: str) -> bool:
     return bool(skill.strip()) and re.search(pattern, text, re.IGNORECASE) is not None
 
 
+def same_skill(wanted: str, have: str) -> bool:
+    """
+    Does a skill the user has match one a job asks for? Forgiving about wording
+    only (keyword_coverage rules): "PostgreSQL" matches "PostgreSQL databases",
+    "React" matches "React.js", but "SQL" never matches "PostgreSQL".
+    """
+    return bool(wanted.strip() and have.strip()) and (is_covered(wanted, have) or is_covered(have, wanted))
+
+
 def addable_skills(missing_skills: list[str], extra_skills: list[str] | None) -> list[str]:
-    """Missing skills the user confirmed they have (their extra skills list)."""
-    confirmed = "\n".join(extra_skills or [])
-    return [skill for skill in missing_skills if _mentions(confirmed, skill)]
+    """Missing skills (the job's wording) the user confirmed they have."""
+    return [
+        skill for skill in missing_skills
+        if any(same_skill(skill, have) for have in (extra_skills or []))
+    ]
+
+
+def matching_extra_skills(wanted: list[str], extra_skills: list[str] | None) -> list[str]:
+    """The user's extra skills (their wording) that any of these job skills asks for."""
+    return [
+        have for have in (extra_skills or [])
+        if any(same_skill(skill, have) for skill in wanted)
+    ]
 
 
 def drop_unsupported_edits(
