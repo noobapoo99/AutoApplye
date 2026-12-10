@@ -92,7 +92,10 @@ new columns on existing tables won't appear automatically.
   Postgres first if it holds port 5432. Restarting old containers instead of
   `make dev` won't create new services (that's how the scrape worker was missing).
 - App: http://localhost:3000 (API :8000, RabbitMQ UI :15672). API reloads code
-  automatically (volume mount + --reload); workers don't.
+  automatically (volume mount + --reload, excluding data/, tests/ and caches: the
+  assisted-apply browser profile writes constantly); workers don't. A reload once
+  hung with only the reloader process left (all requests hang): `docker restart
+  autoapplye-api-1`.
 - Backend tests: `cd backend && ../venv/bin/python -m pytest tests -q --asyncio-mode=auto`
   (216 passing). Lint: `../venv/bin/python -m ruff check .` (config: backend/ruff.toml).
   Frontend: `cd frontend && npx tsc --noEmit -p .`. Don't run `next build`

@@ -55,7 +55,9 @@ services:
         condition: service_started
       rabbitmq:
         condition: service_healthy
-    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    # Reload on code changes only: data/ (resumes, the assisted-apply browser
+    # profile) and test/tool caches change constantly and would keep restarting it.
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload --reload-exclude data --reload-exclude tests --reload-exclude .pytest_cache --reload-exclude .ruff_cache
 
   worker-scrape:
     # Scrapes the listings you start on the Search page, then hands them to research.

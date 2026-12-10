@@ -26,7 +26,11 @@ export default function FlaggedJobCard({ job, onDecision, onDismiss }: FlaggedJo
           : "Queued. Start the helper on your Mac to open it: run `make assist` in the project folder."
       );
     } catch (e: any) {
-      setError(e?.response?.data?.detail || e.message || "Failed to start assisted apply");
+      setError(
+        e?.code === "ECONNABORTED"
+          ? "The API didn't answer in 15s. Check that it's running (make dev), then try again."
+          : e?.response?.data?.detail || e.message || "Failed to start assisted apply"
+      );
     } finally {
       setLoading(null);
     }

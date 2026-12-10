@@ -153,7 +153,8 @@ export async function updateApplicationStatus(
 export async function requestAssistedApply(
   applicationId: string
 ): Promise<{ queued: boolean; helper_running: boolean }> {
-  const { data } = await api.post(`/api/applications/${applicationId}/assist`);
+  // Answers in well under a second; don't leave the button spinning if the API is stuck.
+  const { data } = await api.post(`/api/applications/${applicationId}/assist`, undefined, { timeout: 15000 });
   return data;
 }
 
